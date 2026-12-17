@@ -43,7 +43,7 @@ Adding or fixing a scraper: implement `Scraper` in `src/<site>/`, register in `S
 
 `.github/workflows/ci.yml` runs Biome → jest → build on a Node 20/22/24 matrix for every push/PR to main, and auto-publishes to npm on push to main **only when package.json's version is not yet on the registry** (with npm provenance). A publish E404 means the `NPM_TOKEN` secret is invalid/expired - rotate it in repo secrets.
 
-`.github/workflows/scrape-health.yml` runs daily: live-probes each site and compares with `scripts/scrape-health.expected.json`; fails only when a site expected to work regresses, and flags improvements so blocked scrapers can be re-enabled.
+`.github/workflows/scrape-health.yml` runs daily: live-probes each site and compares with `scripts/scrape-health.expected.json`; fails only when a site expected to work regresses, and flags improvements so blocked scrapers can be re-enabled. An HTTP 429 (`RateLimitException`) from an expected-working site is retried once after 60s; if still throttled it is a non-failing "rate limited (inconclusive)" warning, since LinkedIn often throttles shared runner IPs. A `partial` result from an expected-working site is a regression unless every interruption was a 429 (dropped cards = parser drift). Verdict logic: `scripts/scrape-health-verdict.mjs`.
 
 ## Notes
 
