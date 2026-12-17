@@ -8,18 +8,29 @@
  *
  * Exit code is non-zero only when a site we expect to work regresses.
  * Improvements (a blocked site coming back) are reported but do not fail.
+ * A site we expect to work that answers HTTP 429 (RateLimitException) is
+ * retried once after a delay; if it is still rate limited the verdict is
+ * "rate limited (inconclusive)": a warning, not a regression, because shared
+ * CI runner IPs get throttled regardless of scraper health. Any other error
+ * (wall, parser drift, unexpected status) still fails the run, and so does a
+ * 'partial' result unless its only interruptions were 429s on later pages.
  *
  * Usage: node scripts/scrape-health.mjs [--json out.json]
  * Requires a prior `npm run build` (imports from dist/).
  */
 import { readFileSync, writeFileSync, appendFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { isRateLimited, verdictFor } from './scrape-health-verdict.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const { scrapeJobs } = await import(join(root, 'dist/index.mjs'));
 
 const expected = JSON.parse(readFileSync(join(root, 'scripts/scrape-health.expected.json'), 'utf8'));
+
+// Wait before the single retry of a rate-limited site (override for local runs).
+const RATE_LIMIT_RETRY_DELAY_MS = Number(process.env.SCRAPE_HEALTH_RETRY_DELAY_MS ?? 60_000);
 
 const PROBE = {
   searchTerm: 'software engineer',
@@ -45,7 +56,11 @@ async function probe(site) {
       received: jobs.length,
       seconds: (Date.now() - t0) / 1000,
       fieldCoverage,
-      ...(siteMeta.error && { error: `${siteMeta.error.name}: ${siteMeta.error.message}`.slice(0, 300) }),
+      ...(siteMeta.error && {
+        errorName: siteMeta.error.name,
+        errorMessage: siteMeta.error.message,
+        error: `${siteMeta.error.name}: ${siteMeta.error.message}`.slice(0, 300),
+      }),
     };
   } catch (err) {
     return {
@@ -60,7 +75,17 @@ async function probe(site) {
 
 const results = [];
 for (const site of Object.keys(expected.sites)) {
-  results.push(await probe(site));
+  let result = await probe(site);
+  if (expected.sites[site].working && isRateLimited(result)) {
+    console.error(
+      `${site}: rate limited (${result.error}); retrying once in ${RATE_LIMIT_RETRY_DELAY_MS / 1000}s`
+    );
+    await sleep(RATE_LIMIT_RETRY_DELAY_MS);
+    const first = result;
+    result = { ...(await probe(site)), retried: true, firstAttempt: { status: first.status, error: first.error } };
+  }
+  result.rateLimited = isRateLimited(result);
+  results.push(result);
 }
 
 const report = {
@@ -75,25 +100,29 @@ if (jsonOutIdx !== -1 && process.argv[jsonOutIdx + 1]) {
 
 let regressions = 0;
 let improvements = 0;
+const rateLimited = [];
 const lines = [
   '| Site | Expected | Actual | Jobs | Seconds | Verdict |',
   '|------|----------|--------|------|---------|---------|',
 ];
 for (const r of results) {
   const exp = expected.sites[r.site];
-  const working = r.status === 'ok' || r.status === 'partial';
-  let verdict;
-  if (exp.working && !working) {
-    verdict = '🔴 REGRESSION';
-    regressions += 1;
-  } else if (!exp.working && working) {
-    verdict = '🟢 IMPROVEMENT (update expected file)';
-    improvements += 1;
-  } else {
-    verdict = working ? '✅ ok' : `⚪ still ${r.status} (known: ${exp.reason ?? 'n/a'})`;
-  }
+  const { kind, label } = verdictFor(r, exp);
+  if (kind === 'regression') regressions += 1;
+  else if (kind === 'improvement') improvements += 1;
+  else if (kind === 'rate-limited') rateLimited.push(r.site);
+  const verdict = r.retried ? `${label} (after 1 retry)` : label;
   lines.push(
     `| ${r.site} | ${exp.working ? 'working' : 'not working'} | ${r.status}${r.error ? ` (${r.error.slice(0, 80)})` : ''} | ${r.received} | ${r.seconds.toFixed(1)} | ${verdict} |`
+  );
+}
+
+if (rateLimited.length > 0) {
+  lines.push(
+    '',
+    `> ⚠️ Rate limited (HTTP 429) even after a retry: ${rateLimited.join(', ')}. ` +
+      'The board throttled this runner IP, so these scrapers were not exercised today. ' +
+      'This does not fail the run; if it persists for days, verify from a residential IP.'
   );
 }
 
@@ -105,6 +134,13 @@ if (process.env.GITHUB_STEP_SUMMARY) {
   appendFileSync(
     process.env.GITHUB_STEP_SUMMARY,
     `## Scrape health - ${report.date}\n\n${summary}\n`
+  );
+}
+
+for (const site of rateLimited) {
+  // GitHub Actions annotation: visible on the run page without failing it.
+  console.log(
+    `::warning title=Scrape health: ${site} rate limited::${site} answered HTTP 429 twice; scraper health could not be verified from this runner.`
   );
 }
 
