@@ -433,3 +433,31 @@ Rejected after verification:
 - agy 4 ("isAbortError ignores ECONNABORTED/ERR_DEADLINE"): a per-request timeout during enrichment is a per-job failure by design (recorded, `partial`), not a whole-scrape abort; and axios-retry's own `isNetworkError` already excludes `ECONNABORTED`, so nothing changed there.
 - agy 6 ("Indeed country TLDs"): Indeed is always `{code}.indeed.com` (see `Country` in src/model.ts), never `indeed.co.uk`.
 - agy 11 (`caCert` read per session): the file is small and read once per site session; documented rather than plumbed through eight scrapers.
+
+## Unblocking the other boards (2026-12-29)
+
+Live results below are from a residential IP through the built package. Entries above that call these boards blocked, moved or untested are history.
+
+| Board | Cause of the block | Fix | Live result |
+|-------|--------------------|-----|-------------|
+| Glassdoor | Cloudflare refuses Node's TLS handshake and HTTP/1.1 | HTTP/2 with a browser's TLS settings, new search endpoint, batched descriptions | 70 of 70 jobs with descriptions in 5.9 s |
+| Bayt | same | same transport, new card parser | 35 jobs in 7.2 s, no descriptions (job pages are a JavaScript challenge) |
+| BDJobs | site moved to an app with a JSON API | ported to the API | 60 of 60 jobs with descriptions in 6.0 s |
+| Naukri | request identity refused | the identity of its own app | 25 jobs in 10.6 s |
+| ZipRecruiter | JavaScript challenge | the caller's Chrome (`browserUrl`) | 60 jobs over 4 pages in 60 s; 3 of 6 searches worked with a new, empty Chrome profile each time (the others got a challenge page); 6 of 6 (170 jobs) with one kept profile and 40 s between searches. Profile and pacing changed together, so which of the two matters is not known |
+| Google | only answers a browser, and asked for a CAPTCHA | the caller's Chrome (`browserUrl`) | **not verified live**: 10 of 10 cards read from a recorded page in a real Chrome |
+
+- Bugs found on the way: plain-text descriptions glued words of neighbouring blocks together (all boards); Google's "23 hours ago" was read as 23 days; statewide Glassdoor jobs were reported as remote; Naukri ignored the `remote` and `days` parameters the scraper sent.
+- Open: whether the four plain-request boards answer a CI runner's datacenter IP. `scripts/scrape-health.expected.json` keeps them `working: false` until the daily probe reports an improvement.
+
+### Review triage (codex, two rounds; agy, first round only: its quota ran out before the second)
+
+Round 1 findings on the transport and the four plain-request boards were all valid and are fixed with tests. Round 2 (codex, the whole change):
+
+- Fixed: a tab leaked when the scrape was cancelled while Chrome was creating it; an already-cancelled scrape still opened a connection; Google counted duplicate cards towards `resultsWanted`; a Naukri answer that counts jobs but lists none was `empty`; Google did not report `location` as dropped next to `google.searchTerm`; ZipRecruiter kept paging through repeated pages.
+- Kept: a SOCKS proxy that accepts a connection and then stalls holds its socket for up to 30 s after the scrape was cancelled. The bound is the `socks` library's own; it offers no way to cancel.
+- Rejected: `splitCards` drops a card at the very start of the markup. The input is a whole page, which starts with `<html>`.
+
+Found by our own checks: `splitCards` was quadratic (145 s on a 1 MB page of unclosed tags; now linear, with a test), and the connect timeout of `BrowserTab` stayed armed and cut every browser scrape at 30 s (now a test).
+
+Stress harness (27 transport abuse scenarios) against Indeed, LinkedIn, Glassdoor, Bayt, BDJobs and Naukri: always `error` for a broken answer, never `empty`, no hang, no unhandled rejection. Its test certificates expired on 2026-10-16 and must be renewed before the next run in `../ts-jobspy-stress`; `../ts-jobspy-unblock/stress` is a copy with new ones that also covers the four boards.

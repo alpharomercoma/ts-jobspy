@@ -23,22 +23,12 @@ import {
   markdownConverter,
   plainConverter,
   extractEmailsFromText,
+  sleep,
 } from '../util';
-import { HEADERS, QUERY_TEMPLATE, FALLBACK_TOKEN } from './constant';
-import { parseCompensation, parseLocation, getCursorForPage } from './util';
+import { HEADERS, JOB_DETAIL_QUERY } from './constant';
+import { parseCompensation, parseLocation, getCursorForPage, radiusFor } from './util';
 
 const log = createLogger('Glassdoor');
-
-/**
- * Detect a cancellation from an aborted signal - either the DOMException raised
- * by the signal-aware sleep helpers or axios's own CanceledError
- * (name 'CanceledError' / code 'ERR_CANCELED').
- */
-function isAbortError(e: unknown): boolean {
-  if (typeof e !== 'object' || e === null) return false;
-  const err = e as { name?: string; code?: string };
-  return err.name === 'AbortError' || err.name === 'CanceledError' || err.code === 'ERR_CANCELED';
-}
 
 interface GlassdoorJobView {
   header: {
@@ -90,9 +80,16 @@ interface GlassdoorDetailResponse {
 }
 
 interface LocationResult {
-  locationId: string;
-  locationType: string;
+  locationId: number;
+  locationType: 'CITY' | 'STATE' | 'COUNTRY';
 }
+
+/** The location lookup's one-letter types, as the search endpoint spells them. */
+const LOCATION_TYPES: Record<string, LocationResult['locationType'] | undefined> = {
+  C: 'CITY',
+  S: 'STATE',
+  N: 'COUNTRY',
+};
 
 /** A listing that survived dedupe, with its index on the page for error labels. */
 interface PageListing {
@@ -120,9 +117,11 @@ export class Glassdoor implements Scraper {
   private readonly jobsPerPage = 30;
   private readonly maxPages = 30;
 
-  // Bound description enrichment so a page doesn't fire one detail query per
-  // listing at once. Glassdoor blocks aggressively, so keep the burst small.
-  private readonly enrichmentConcurrency = 3;
+  // Descriptions come from a second endpoint that allows about 27 requests a
+  // minute but answers up to 10 listings in each (15 is refused with 413).
+  private readonly descriptionsPerRequest = 10;
+  // Longest Retry-After worth waiting out; its window is one minute.
+  private readonly maxRetryAfterSeconds = 90;
 
   private session: AxiosInstance | null = null;
   private scraperInput: ScraperInput | null = null;
@@ -158,12 +157,16 @@ export class Glassdoor implements Scraper {
       caCert: this.caCert,
       hasRetry: true,
       userAgent: this.userAgent,
+      // Cloudflare answers Node's default handshake with 403 whatever we send.
+      browserTls: true,
     });
 
-    // Get CSRF token
-    const token = await this.getCsrfToken();
-    const headers = { ...HEADERS };
-    headers['gd-csrf-token'] = token ?? FALLBACK_TOKEN;
+    const origin = this.baseUrl.replace(/\/$/, '');
+    const headers: Record<string, string> = {
+      ...HEADERS,
+      origin,
+      referer: `${origin}/Job/index.htm`,
+    };
 
     if (this.userAgent) {
       headers['user-agent'] = this.userAgent;
@@ -175,10 +178,7 @@ export class Glassdoor implements Scraper {
 
     // Get location. A failure here happens before any jobs are collected, so
     // getLocation throws (RateLimit/Glassdoor) rather than returning empty.
-    const { locationId, locationType } = await this.getLocation(
-      input.location ?? '',
-      input.isRemote ?? false
-    );
+    const location = await this.getLocation(input.location ?? '');
 
     const jobList: JobPost[] = [];
     const errors: string[] = [];
@@ -202,8 +202,7 @@ export class Glassdoor implements Scraper {
       let result: PageResult;
       try {
         result = await this.fetchJobsPage(
-          locationId,
-          locationType,
+          location,
           page,
           cursor,
           offset - skipped,
@@ -233,22 +232,9 @@ export class Glassdoor implements Scraper {
     return {
       jobs: jobList,
       ...(errors.length > 0 && { errors }),
-      ...(this.unsupportedOptions().length > 0 && {
-        unsupportedOptions: this.unsupportedOptions(),
-      }),
+      // A radius only means something around a city.
+      ...(location?.locationType !== 'CITY' && { unsupportedOptions: ['distance'] }),
     };
-  }
-
-  /**
-   * Options the Glassdoor API cannot express. Only `distance` qualifies:
-   * jobType/easyApply map to filterParams, hoursOld maps to fromAge (day
-   * granularity is acceptable), and isRemote maps to the remote location - all
-   * are actually applied. Declared unconditionally; the orchestrator intersects
-   * this with the options the caller actually supplied, so we must not gate it
-   * on a value (the default is indistinguishable from a caller-set 50 here).
-   */
-  private unsupportedOptions(): string[] {
-    return ['distance'];
   }
 
   /**
@@ -257,8 +243,7 @@ export class Glassdoor implements Scraper {
    * up to `want` jobs. The defaults enrich the whole page.
    */
   private async fetchJobsPage(
-    locationId: string,
-    locationType: string,
+    location: LocationResult | null,
     pageNum: number,
     cursor: string | null,
     skip = 0,
@@ -268,13 +253,13 @@ export class Glassdoor implements Scraper {
       return { jobs: [], skipped: 0, listingCount: 0, nextCursor: null, errors: [] };
     }
 
-    const payload = this.addPayload(locationId, locationType, pageNum, cursor);
+    const payload = this.searchPayload(this.scraperInput, location, pageNum, cursor);
 
     // Do NOT swallow transport/HTTP errors here: the caller (scrape) decides
     // whether an interruption fails the whole scrape (nothing collected) or is
     // reported via errors[] (partial). Let exceptions propagate.
-    const response = await this.session.post<GlassdoorApiResponse[]>(
-      `${this.baseUrl}graph`,
+    const response = await this.session.post<GlassdoorApiResponse>(
+      `${this.baseUrl}job-search-next/bff/jobSearchResultsQuery`,
       payload,
       { timeout: 15000, signal: this.scraperInput.signal }
     );
@@ -289,27 +274,33 @@ export class Glassdoor implements Scraper {
       throw new GlassdoorException(`Glassdoor responded with status code ${response.status}`);
     }
 
-    // A bot-block often returns HTTP 200 with an HTML body instead of the JSON
-    // array. That is a block, not an empty result, so fail rather than let it
+    // The description endpoint answers 403 to a client without this visitor id,
+    // which the board sets on the first search response.
+    const visitor = response.headers?.['set-cookie']?.find((c) => c.startsWith('gdId='));
+    if (visitor && this.session.defaults.headers) {
+      Object.assign(this.session.defaults.headers, { cookie: visitor.split(';')[0] });
+    }
+
+    // A bot-block often returns HTTP 200 with an HTML body instead of JSON.
+    // That is a block, not an empty result, so fail rather than let it
     // masquerade as a clean 'empty' page.
-    if (!Array.isArray(response.data)) {
+    const resJson: GlassdoorApiResponse | null = response.data;
+    if (typeof resJson !== 'object' || resJson === null) {
       throw new GlassdoorException(
         'Glassdoor returned a non-JSON payload (likely a bot-block interstitial)'
       );
     }
 
-    const resJson = response.data[0];
-
     // Only a non-empty GraphQL errors array is a real failure; `errors: []` is a
     // successful response and must not throw.
-    if (resJson?.errors && resJson.errors.length > 0) {
+    if (resJson.errors && resJson.errors.length > 0) {
       throw new GlassdoorException('Error encountered in Glassdoor API response');
     }
 
     // The listings path must exist: a 200 whose JSON lacks it is an API/schema
     // change (or a stub returned to a blocked client), not an empty page. Only
     // an explicit empty jobListings array is a genuinely empty result.
-    const listings: unknown = resJson?.data?.jobListings?.jobListings;
+    const listings: unknown = resJson.data?.jobListings?.jobListings;
     if (!Array.isArray(listings)) {
       throw new GlassdoorException(
         'Glassdoor response shape is unrecognized: data.jobListings.jobListings is missing (schema changed or request blocked)'
@@ -335,7 +326,7 @@ export class Glassdoor implements Scraper {
     const { jobs, errors } = await this.enrichWindow(fresh.slice(skipped), want);
 
     const nextCursor = getCursorForPage(
-      resJson?.data?.jobListings?.paginationCursors ?? [],
+      resJson.data.jobListings.paginationCursors ?? [],
       pageNum + 1
     );
 
@@ -343,10 +334,10 @@ export class Glassdoor implements Scraper {
   }
 
   /**
-   * Enrich listings in board order until `want` jobs are collected or the
+   * Turn listings into jobs, in board order, until `want` are collected or the
    * listings run out. Each batch is sized to the remaining deficit, so a
    * listing that fails to process is replaced by the next one on the page and
-   * no listing outside the window is ever fetched.
+   * no description outside the window is ever fetched.
    */
   private async enrichWindow(
     listings: PageListing[],
@@ -357,73 +348,26 @@ export class Glassdoor implements Scraper {
     let index = 0;
 
     while (jobs.length < want && index < listings.length) {
-      const batch = listings.slice(index, index + (want - jobs.length));
-      index += batch.length;
-
-      const processed = await this.mapWithConcurrency(
-        batch,
-        this.enrichmentConcurrency,
-        async ({ jobData, index: pageIndex }): Promise<JobPost | null> => {
-          try {
-            return await this.processJob(jobData, errors);
-          } catch (e) {
-            // A single malformed listing (unexpected nested shape) must not kill
-            // the page or the scrape - record and continue. Aborts still propagate.
-            if (isAbortError(e)) throw e;
-            const id = jobData?.jobview?.job?.listingId ?? `#${pageIndex}`;
-            errors.push(`job ${id}: ${e instanceof Error ? e.message : String(e)}`);
-            return null;
-          }
+      const size = Math.min(want - jobs.length, this.descriptionsPerRequest);
+      const batch: Array<{ id: number; job: JobPost }> = [];
+      for (const { jobData, index: pageIndex } of listings.slice(index, index + size)) {
+        const id = jobData?.jobview?.job?.listingId;
+        try {
+          batch.push({ id, job: this.processJob(jobData) });
+        } catch (e) {
+          // A single malformed listing (unexpected nested shape) must not kill
+          // the page or the scrape - record and continue.
+          errors.push(
+            `job ${id ?? `#${pageIndex}`}: ${e instanceof Error ? e.message : String(e)}`
+          );
         }
-      );
-      jobs.push(...processed.filter((job): job is JobPost => job !== null));
+      }
+      index += size;
+      if (batch.length > 0) await this.addDescriptions(batch, errors);
+      jobs.push(...batch.map(({ job }) => job));
     }
 
     return { jobs, errors };
-  }
-
-  /**
-   * Map over items with a bounded number of promises in flight at once,
-   * preserving input order. Description enrichment fires one detail query per
-   * listing, so this caps concurrent queries instead of launching them all
-   * simultaneously.
-   */
-  private async mapWithConcurrency<T, R>(
-    items: T[],
-    limit: number,
-    fn: (item: T) => Promise<R>
-  ): Promise<R[]> {
-    const results: R[] = new Array(items.length);
-    let nextIndex = 0;
-
-    const worker = async (): Promise<void> => {
-      while (nextIndex < items.length) {
-        const current = nextIndex++;
-        results[current] = await fn(items[current]);
-      }
-    };
-
-    const workerCount = Math.min(Math.max(limit, 1), items.length);
-    await Promise.all(Array.from({ length: workerCount }, () => worker()));
-    return results;
-  }
-
-  private async getCsrfToken(): Promise<string | null> {
-    if (!this.session) return null;
-
-    try {
-      const response = await this.session.get(`${this.baseUrl}Job/computer-science-jobs.htm`, {
-        signal: this.scraperInput?.signal,
-      });
-      const pattern = /"token":\s*"([^"]+)"/;
-      const htmlData = response.data as string;
-      const match = htmlData.match(pattern);
-      return match ? match[1] : null;
-    } catch (e) {
-      // A timeout during CSRF bootstrap must abort promptly, not fall through.
-      if (isAbortError(e)) throw e;
-      return null;
-    }
   }
 
   /** Canonical listing URL: the dedupe key and the job's public link. */
@@ -431,11 +375,8 @@ export class Glassdoor implements Scraper {
     return `${this.baseUrl}job-listing/j?jl=${jobId}`;
   }
 
-  /**
-   * Build a JobPost for one listing. A failed description fetch keeps the job
-   * (description null) and is recorded in `errors`, the page's error list.
-   */
-  private async processJob(jobData: GlassdoorJobListing, errors: string[]): Promise<JobPost> {
+  /** Build a JobPost from one search listing, which carries no description. */
+  private processJob(jobData: GlassdoorJobListing): JobPost {
     const jobId = jobData.jobview.job.listingId;
     const jobUrl = this.jobUrlFor(jobId);
 
@@ -447,35 +388,26 @@ export class Glassdoor implements Scraper {
     const locationTypeVal = job.header.locationType ?? '';
     const ageInDays = job.header.ageInDays;
 
-    let isRemote = false;
+    // A remote search returns only remote jobs, but most still name the
+    // employer's city, so the listing alone cannot tell.
+    let isRemote = this.scraperInput?.isRemote ?? false;
     let location = null;
 
     let datePosted: Date | null = null;
-    if (ageInDays !== undefined) {
+    if (typeof ageInDays === 'number') {
       datePosted = new Date();
       datePosted.setDate(datePosted.getDate() - ageInDays);
     }
 
-    if (locationTypeVal === 'S') {
+    // "Remote" is itself a state-level place on Glassdoor, next to real ones
+    // such as "Texas".
+    if (locationName === 'Remote') {
       isRemote = true;
     } else {
-      location = parseLocation(locationName);
+      location = locationTypeVal === 'S' ? { state: locationName } : parseLocation(locationName);
     }
 
     const compensation = parseCompensation(job.header);
-
-    let description: string | null = null;
-    try {
-      description = await this.fetchJobDescription(jobId);
-    } catch (e) {
-      // A cancellation must stop the scrape promptly, so re-throw it. Any other
-      // failure keeps the job but is recorded, never swallowed, so the site
-      // cannot report 'ok' while enrichment silently failed.
-      if (isAbortError(e)) throw e;
-      errors.push(
-        `job ${jobId}: description fetch failed: ${e instanceof Error ? e.message : String(e)}`
-      );
-    }
 
     const companyUrl = `${this.baseUrl}Overview/W-EI_IE${companyId}.htm`;
     const companyLogo = job.overview?.squareLogoUrl ?? null;
@@ -491,85 +423,95 @@ export class Glassdoor implements Scraper {
       location,
       compensation,
       isRemote,
-      description,
-      emails: extractEmailsFromText(description),
+      description: null,
       companyLogo,
       listingType,
     };
   }
 
   /**
-   * Fetch one listing's description. Throws on any failure (HTTP status,
-   * unrecognized shape, transport); processJob decides how to record it.
-   * Resolves null only when the listing genuinely carries no description.
+   * Fetch the batch's descriptions in one request. A failure keeps the jobs
+   * (description null) and is recorded per job, never swallowed, so the site
+   * cannot report 'ok' while enrichment silently failed. That includes a
+   * cancellation: later requests on the aborted signal fail at once, so the
+   * scrape still ends promptly, with the jobs it already had.
    */
-  private async fetchJobDescription(jobId: number): Promise<string | null> {
-    if (!this.session) return null;
+  private async addDescriptions(
+    batch: Array<{ id: number; job: JobPost }>,
+    errors: string[]
+  ): Promise<void> {
+    const record = (id: number, reason: string) =>
+      errors.push(`job ${id}: description fetch failed: ${reason}`);
 
-    const url = `${this.baseUrl}graph`;
-    const body = [
-      {
-        operationName: 'JobDetailQuery',
-        variables: {
-          jl: jobId,
-          queryString: 'q',
-          pageTypeEnum: 'SERP',
-        },
-        query: `
-          query JobDetailQuery($jl: Long!, $queryString: String, $pageTypeEnum: PageTypeEnum) {
-              jobview: jobView(
-                  listingId: $jl
-                  contextHolder: {queryString: $queryString, pageTypeEnum: $pageTypeEnum}
-              ) {
-                  job {
-                      description
-                      __typename
-                  }
-                  __typename
-              }
-          }
-        `,
-      },
-    ];
-
-    const response = await this.session.post<GlassdoorDetailResponse[]>(url, body, {
-      signal: this.scraperInput?.signal,
-    });
-
-    if (response.status < 200 || response.status >= 400) {
-      throw new GlassdoorException(
-        response.status === 429
-          ? 'HTTP 429 (blocked for too many requests)'
-          : `HTTP ${response.status}`
-      );
+    let answers: GlassdoorDetailResponse[];
+    try {
+      answers = await this.fetchDescriptions(batch.map(({ id }) => id));
+    } catch (e) {
+      for (const { id } of batch) record(id, e instanceof Error ? e.message : String(e));
+      return;
     }
 
-    const job = Array.isArray(response.data) ? response.data[0]?.data?.jobview?.job : undefined;
-    if (!job) {
+    batch.forEach(({ id, job }, i) => {
+      const detail = answers[i]?.data?.jobview?.job;
+      if (!detail) {
+        record(id, 'JobDetailQuery response shape is unrecognized (schema changed)');
+      } else if (typeof detail.description === 'string') {
+        job.description = this.formatDescription(detail.description);
+        job.emails = extractEmailsFromText(job.description);
+      }
+    });
+  }
+
+  /** One answer per id, in the same order. Throws when the request as a whole failed. */
+  private async fetchDescriptions(
+    ids: number[],
+    retried = false
+  ): Promise<GlassdoorDetailResponse[]> {
+    if (!this.session) {
+      throw new GlassdoorException('Glassdoor session not initialized');
+    }
+    const signal = this.scraperInput?.signal;
+    const response = await this.session.post<GlassdoorDetailResponse[]>(
+      `${this.baseUrl}graph`,
+      ids.map((jl) => ({
+        operationName: 'JobDetailQuery',
+        variables: { jl, queryString: 'q', pageTypeEnum: 'SERP' },
+        query: JOB_DETAIL_QUERY,
+      })),
+      { signal }
+    );
+
+    if (response.status === 429) {
+      const wait = Number(response.headers?.['retry-after']);
+      if (!retried && wait > 0 && wait <= this.maxRetryAfterSeconds) {
+        log.info(`Glassdoor asked for a ${wait}s pause`);
+        await sleep(wait * 1000, signal);
+        return this.fetchDescriptions(ids, true);
+      }
+      throw new GlassdoorException('HTTP 429 (blocked for too many requests)');
+    }
+    if (response.status < 200 || response.status >= 400) {
+      throw new GlassdoorException(`HTTP ${response.status}`);
+    }
+    if (!Array.isArray(response.data)) {
       throw new GlassdoorException(
         'JobDetailQuery response shape is unrecognized (schema changed or request blocked)'
       );
     }
-
-    if (typeof job.description !== 'string') return null;
-    let desc: string = job.description;
-
-    const format = this.scraperInput?.descriptionFormat;
-    if (format === DescriptionFormat.MARKDOWN) {
-      desc = markdownConverter(desc) ?? desc;
-    } else if (format === DescriptionFormat.PLAIN) {
-      desc = plainConverter(desc) ?? desc;
-    }
-    // DescriptionFormat.HTML leaves the raw HTML as-is.
-
-    return desc;
+    return response.data;
   }
 
-  private async getLocation(location: string, isRemote: boolean): Promise<LocationResult> {
-    if (!location || isRemote) {
-      // 11047 is Glassdoor's own "Remote" pseudo-location (STATE-typed), i.e. the remote filter.
-      return { locationId: '11047', locationType: 'STATE' };
-    }
+  /** Convert to the requested format; HTML is left as it came. */
+  private formatDescription(html: string): string {
+    const format = this.scraperInput?.descriptionFormat;
+    if (format === DescriptionFormat.MARKDOWN) return markdownConverter(html) ?? html;
+    if (format === DescriptionFormat.PLAIN) return plainConverter(html) ?? html;
+    return html;
+  }
+
+  /** Resolves null for a search with no location: the whole country. */
+  private async getLocation(location: string): Promise<LocationResult | null> {
+    if (!location) return null;
 
     if (!this.session) {
       throw new GlassdoorException('Glassdoor session not initialized');
@@ -577,8 +519,10 @@ export class Glassdoor implements Scraper {
 
     // This runs before any jobs are collected, so failures throw (honesty):
     // an unrecoverable error must fail the scrape, not return empty.
-    const url = `${this.baseUrl}findPopularLocationAjax.htm?maxLocationsToReturn=10&term=${encodeURIComponent(location)}`;
-    const response = await this.session.get(url, { signal: this.scraperInput?.signal });
+    const response = await this.session.get(`${this.baseUrl}autocomplete/location`, {
+      params: { locationTypeFilters: 'CITY,STATE,COUNTRY', caller: 'jobs', term: location },
+      signal: this.scraperInput?.signal,
+    });
 
     if (response.status < 200 || response.status >= 400) {
       if (response.status === 429) {
@@ -590,78 +534,57 @@ export class Glassdoor implements Scraper {
       throw new GlassdoorException(`Glassdoor responded with status code ${response.status}`);
     }
 
-    const items = response.data as Array<{
-      locationId: string;
-      locationType: string;
-    }>;
-
-    if (!items || items.length === 0) {
+    const matches: unknown = response.data;
+    if (!Array.isArray(matches)) {
+      throw new GlassdoorException(
+        'Glassdoor location lookup returned an unrecognized payload (schema changed or request blocked)'
+      );
+    }
+    const match = matches[0] as { locationId: number; locationType: string } | undefined;
+    if (!match) {
       throw new GlassdoorException(`Location '${location}' not found on Glassdoor`);
     }
 
-    let locationType = items[0].locationType;
-    if (locationType === 'C') {
-      locationType = 'CITY';
-    } else if (locationType === 'S') {
-      locationType = 'STATE';
-    } else if (locationType === 'N') {
-      locationType = 'COUNTRY';
+    const locationType = LOCATION_TYPES[match.locationType];
+    if (!locationType) {
+      throw new GlassdoorException(
+        `Glassdoor location lookup returned an unknown location type '${match.locationType}'`
+      );
+    }
+    return { locationId: match.locationId, locationType };
+  }
+
+  private searchPayload(
+    input: ScraperInput,
+    location: LocationResult | null,
+    pageNum: number,
+    cursor: string | null
+  ): Record<string, unknown> {
+    const filterParams: Array<{ filterKey: string; values: string }> = [];
+    const filter = (filterKey: string, values: string) => filterParams.push({ filterKey, values });
+
+    if (input.easyApply) filter('applicationType', '1');
+    if (input.isRemote) filter('remoteWorkType', '1');
+    if (input.hoursOld) {
+      filter('fromAge', String(Math.max(Math.floor(input.hoursOld / 24), 1)));
+    }
+    if (input.jobType) filter('jobType', input.jobType);
+    if (input.distance !== undefined && location?.locationType === 'CITY') {
+      filter('radius', radiusFor(input.distance));
     }
 
     return {
-      locationId: items[0].locationId,
-      locationType,
+      excludeJobListingIds: [],
+      filterParams,
+      keyword: input.searchTerm ?? '',
+      numJobsToShow: this.jobsPerPage,
+      ...location,
+      originalPageUrl: `${this.baseUrl}Job/index.htm`,
+      pageCursor: cursor,
+      pageNumber: pageNum,
+      pageType: 'SERP',
+      parameterUrlInput: '',
+      seoUrl: false,
     };
-  }
-
-  private addPayload(
-    locationId: string,
-    locationType: string,
-    pageNum: number,
-    cursor: string | null
-  ): string {
-    if (!this.scraperInput) return '[]';
-
-    let fromage: number | null = null;
-    if (this.scraperInput.hoursOld) {
-      fromage = Math.max(Math.floor(this.scraperInput.hoursOld / 24), 1);
-    }
-
-    const filterParams: Array<{ filterKey: string; values: string }> = [];
-
-    if (this.scraperInput.easyApply) {
-      filterParams.push({ filterKey: 'applicationType', values: '1' });
-    }
-
-    if (fromage) {
-      filterParams.push({ filterKey: 'fromAge', values: String(fromage) });
-    }
-
-    const payload = {
-      operationName: 'JobSearchResultsQuery',
-      variables: {
-        excludeJobListingIds: [],
-        filterParams,
-        keyword: this.scraperInput.searchTerm,
-        numJobsToShow: 30,
-        locationType,
-        locationId: parseInt(locationId, 10),
-        parameterUrlInput: `IL.0,12_I${locationType}${locationId}`,
-        pageNumber: pageNum,
-        pageCursor: cursor,
-        fromage,
-        sort: 'date',
-      },
-      query: QUERY_TEMPLATE,
-    };
-
-    if (this.scraperInput.jobType) {
-      filterParams.push({
-        filterKey: 'jobType',
-        values: this.scraperInput.jobType,
-      });
-    }
-
-    return JSON.stringify([payload]);
   }
 }

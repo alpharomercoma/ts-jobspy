@@ -14,10 +14,10 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
-const { scrapeJobs, WORKING_SITES } = await import(join(root, 'dist/index.mjs'));
+const { scrapeJobs } = await import(join(root, 'dist/index.mjs'));
 
 const resultsWanted = Number(process.argv[2] ?? 15);
-const sites = [...WORKING_SITES];
+const sites = ['indeed', 'linkedin'];
 
 const STRATEGIES = [
   { name: 'concurrent (default)', options: {} },

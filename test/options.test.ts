@@ -3,10 +3,21 @@ import { Country, DescriptionFormat, JobType, Site } from '../src/model';
 import { resolveOptions, WORKING_SITES } from '../src/options';
 
 describe('resolveOptions', () => {
-  it('defaults to the working sites only', () => {
+  it('defaults to Indeed and LinkedIn, however many sites work', () => {
     const resolved = resolveOptions({});
     expect(resolved.sites).toEqual([Site.INDEED, Site.LINKEDIN]);
-    expect(WORKING_SITES).toEqual(['indeed', 'linkedin']);
+    expect(WORKING_SITES.length).toBeGreaterThan(2);
+  });
+
+  it('takes a browserUrl, and never repeats a rejected one', () => {
+    for (const browserUrl of ['http://127.0.0.1:9222', 'wss://browser.test/?token=s3cret']) {
+      expect(resolveOptions({ browserUrl }).browserUrl).toBe(browserUrl);
+    }
+    for (const browserUrl of ['', '127.0.0.1:9222', 'ftp://h/?token=s3cret', 'x'.repeat(3000), 5]) {
+      const attempt = () => resolveOptions({ browserUrl: browserUrl as string });
+      expect(attempt).toThrow(InvalidInputError);
+      expect(attempt).not.toThrow(/s3cret/);
+    }
   });
 
   it('accepts a single site string', () => {

@@ -31,8 +31,9 @@ meta.sites; // per-site status/count/duration/error - check this to know how the
 
 ## Behavior changes
 
-- **Default sites**: omitting `sites` now scrapes only the currently working
-  sites (`indeed`, `linkedin`) instead of all eight, most of which are blocked.
+- **Default sites**: omitting `sites` now scrapes only `indeed` and `linkedin`
+  instead of all eight. Ask for the others by name; `WORKING_SITES` lists the
+  ones that work without a browser.
 - **Validation is strict**: an unknown site, jobType, country, or
   descriptionFormat, or a negative number, throws `InvalidInputError`
   immediately. v2 silently fell back to defaults.
@@ -49,6 +50,8 @@ meta.sites; // per-site status/count/duration/error - check this to know how the
 ## New capabilities
 
 - `dedupe: 'url' | 'content' | boolean` - cross-site duplicate removal.
+- `browserUrl` - read Google and ZipRecruiter, which only answer a real browser,
+  through a Chrome you started.
 - `meta.totalDurationMs`, `meta.sites[].durationMs` - built-in timing.
 - Exported constants `WORKING_SITES` / `UNDER_MAINTENANCE_SITES` and types
   `ScrapeOptions`, `ScrapeResult`, `Job`, `SiteMeta` for full type-safe usage.

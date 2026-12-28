@@ -57,6 +57,13 @@ describe('html descriptions: executable markup is removed', () => {
     expect(markdownConverter('<p>a</p><script>alert(1)</script><style>p{}</style>')).toBe('a');
   });
 
+  it('keeps words of neighbouring blocks apart in plain text', () => {
+    expect(plainConverter('<h3>Duties</h3><p>Build</p><ul><li>a</li><li>b<br>c</li></ul>')).toBe(
+      'Duties Build a b c'
+    );
+    expect(plainConverter('<p>Type<b>Script</b></p>')).toBe('TypeScript');
+  });
+
   it('plain conversion never carries script or style content', () => {
     expect(plainConverter('<p>a</p><style>p{color:red}</style><script>alert(1)</script>')).toBe(
       'a'

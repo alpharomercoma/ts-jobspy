@@ -597,6 +597,8 @@ export interface ScraperInput {
   hoursOld?: number;
   /** Custom User-Agent applied to every request for this scrape. */
   userAgent?: string;
+  /** DevTools address of the caller's Chrome, for the boards that need a browser. */
+  browserUrl?: string;
   /** Aborts in-flight requests when the orchestrator's timeout fires. */
   signal?: AbortSignal;
 }

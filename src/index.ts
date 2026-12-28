@@ -135,6 +135,7 @@ export async function scrapeJobs(options: ScrapeOptions = {}): Promise<ScrapeRes
     offset: resolved.offset,
     hoursOld: resolved.hoursOld,
     userAgent: resolved.userAgent,
+    browserUrl: resolved.browserUrl,
   };
 
   const t0 = Date.now();

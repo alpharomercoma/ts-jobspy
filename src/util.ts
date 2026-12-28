@@ -16,7 +16,14 @@ import { HttpsProxyAgent } from 'https-proxy-agent';
 import { SocksProxyAgent } from 'socks-proxy-agent';
 import TurndownService from 'turndown';
 import * as cheerio from 'cheerio';
-import { CompensationInterval, JobType, JOB_TYPE_VARIATIONS, Site } from './model';
+import { assertBrowserTls, type BrowserTlsConfig, createBrowserTlsAdapter } from './browser-tls';
+import {
+  type Compensation,
+  CompensationInterval,
+  JobType,
+  JOB_TYPE_VARIATIONS,
+  Site,
+} from './model';
 
 /**
  * Log levels
@@ -197,6 +204,11 @@ export interface SessionOptions {
    * request with an error naming the destination instead of being followed.
    */
   siteDomain?: string | RegExp;
+  /**
+   * Connect over HTTP/2 with a browser-like TLS handshake, for boards whose edge
+   * refuses Node's default one. Throws on a Node.js build that cannot do it.
+   */
+  browserTls?: boolean;
 }
 
 /**
@@ -248,7 +260,10 @@ export function createSession(options: SessionOptions = {}): AxiosInstance {
     timeout = 30000,
     userAgent,
     siteDomain,
+    browserTls = false,
   } = options;
+
+  if (browserTls) assertBrowserTls();
 
   const proxySession = new RotatingProxySession(proxies);
 
@@ -257,6 +272,7 @@ export function createSession(options: SessionOptions = {}): AxiosInstance {
 
   const instance = axios.create({
     timeout,
+    ...(browserTls && { adapter: createBrowserTlsAdapter() }),
     // Cap the decompressed body: a 200KB gzip response that inflates to
     // hundreds of MB otherwise kills the consumer process with an out-of-memory
     // error. Nothing a board legitimately serves approaches this size.
@@ -291,6 +307,7 @@ export function createSession(options: SessionOptions = {}): AxiosInstance {
       const proxy = proxySession.getNextProxy();
       if (proxy && proxy.http !== 'http://localhost') {
         const proxyUrl = proxy.https;
+        (config as BrowserTlsConfig).proxyKey = proxyUrl;
         if (/^socks/i.test(proxyUrl)) {
           config.httpsAgent = ca
             ? new CaSocksProxyAgent(proxyUrl, ca)
@@ -639,7 +656,7 @@ const BASIC_ENTITIES: Record<string, string> = {
   '&nbsp;': ' ',
 };
 
-function escapeHtml(text: string): string {
+export function escapeHtml(text: string): string {
   return text.replace(/[&<>"']/g, (ch) => {
     switch (ch) {
       case '&':
@@ -723,6 +740,7 @@ export function plainConverter(html: string | null): string | null {
   if (fallback !== null) return fallback;
   const $ = cheerio.load(html);
   $('script, style, noscript, iframe, object, embed').remove();
+  $('br, p, div, li, h1, h2, h3, h4, h5, h6, tr, td, th, dt, dd').after(' ');
   const text = $.text();
   return text.replace(/\s+/g, ' ').trim();
 }
@@ -1137,6 +1155,58 @@ export function isJobRemote(
   const remoteKeywords = ['remote', 'work from home', 'wfh'];
   const fullString = `${title} ${description ?? ''} ${location ?? ''}`.toLowerCase();
   return remoteKeywords.some((keyword) => fullString.includes(keyword));
+}
+
+const AGE_MS = {
+  minute: 60_000,
+  hour: 3_600_000,
+  day: 86_400_000,
+  week: 7 * 86_400_000,
+  month: 30 * 86_400_000,
+  year: 365 * 86_400_000,
+};
+
+/** The date behind "23 hours ago", "30+ days ago", "yesterday" or "just now"; null for any other text. */
+export function parseRelativeDate(text: string | null | undefined): Date | null {
+  if (!text) return null;
+  if (/^(just (now|posted)|today)$/i.test(text.trim())) return new Date();
+  if (/^yesterday$/i.test(text.trim())) return new Date(Date.now() - AGE_MS.day);
+  const match = text.match(/(\d{1,4})\+?\s+(minute|hour|day|week|month|year)s?\s+ago/i);
+  if (!match) return null;
+  return new Date(
+    Date.now() - Number(match[1]) * AGE_MS[match[2].toLowerCase() as keyof typeof AGE_MS]
+  );
+}
+
+const PAY_PERIODS: Record<string, CompensationInterval> = {
+  h: CompensationInterval.HOURLY,
+  d: CompensationInterval.DAILY,
+  w: CompensationInterval.WEEKLY,
+  m: CompensationInterval.MONTHLY,
+  y: CompensationInterval.YEARLY,
+};
+
+/**
+ * Parse pay shown as "$95K - $171K/yr", "174K-212K a year" or "$200K/yr". The
+ * currency of a bare number or "$" is left to the caller: neither names one.
+ */
+export function parsePay(text: string | null | undefined): Compensation | null {
+  const match = text?.match(
+    /^\D{0,4}([\d,.]+)(K?)(?:\s*[-\u2013]\s*\D{0,4}([\d,.]+)(K?))?\s*(?:\/|an? |per )\s*(hr|hour|day|wk|week|mo|month|yr|year)\b/i
+  );
+  if (!match) return null;
+  const amount = (digits: string, thousands: string) =>
+    Number(digits.replace(/,/g, '')) * (thousands ? 1000 : 1);
+  const minAmount = amount(match[1], match[2]);
+  const maxAmount = match[3] ? amount(match[3], match[4]) : minAmount;
+  if (!Number.isFinite(minAmount) || !Number.isFinite(maxAmount)) return null;
+  const currency = /^[^$\d]/.test(match[0]) ? currencyFromSymbol(match[0]) : null;
+  return {
+    interval: PAY_PERIODS[match[5][0].toLowerCase()],
+    minAmount,
+    maxAmount,
+    ...(currency && { currency }),
+  };
 }
 
 /**

@@ -8,17 +8,10 @@
 import type { AxiosInstance } from 'axios';
 import * as cheerio from 'cheerio';
 import type { AnyNode } from 'domhandler';
-import {
-  type JobPost,
-  type JobResponse,
-  type Location,
-  type ScraperInput,
-  Site,
-  Country,
-  type Scraper,
-} from '../model';
+import { type JobPost, type JobResponse, type ScraperInput, Site, type Scraper } from '../model';
 import { createSession, createLogger, randomDelay, loadHtml } from '../util';
 import { BaytException, JobSpyException, RateLimitException } from '../exception';
+import { parseLocation, parseSalary } from './util';
 
 const log = createLogger('Bayt');
 
@@ -53,6 +46,8 @@ export class BaytScraper implements Scraper {
       caCert: this.caCert,
       userAgent: this.userAgent,
       hasRetry: true,
+      // Cloudflare answers Node's default handshake with 403 whatever we send.
+      browserTls: true,
     });
 
     // Bayt's search only accepts a keyword query and page number, so these
@@ -70,6 +65,7 @@ export class BaytScraper implements Scraper {
 
     const jobList: JobPost[] = [];
     const errors: string[] = [];
+    const seenIds = new Set<string>();
     const resultsWanted = input.resultsWanted ?? 10;
     const offset = input.offset ?? 0;
     // Bayt paginates page-by-page with no guaranteed fixed page size, so rather
@@ -122,7 +118,8 @@ export class BaytScraper implements Scraper {
       for (const job of jobElements) {
         try {
           const jobPost = this.extractJobInfo(job);
-          if (jobPost) {
+          if (jobPost.id && !seenIds.has(jobPost.id)) {
+            seenIds.add(jobPost.id);
             jobList.push(jobPost);
             if (jobList.length >= target) {
               break;
@@ -179,68 +176,41 @@ export class BaytScraper implements Scraper {
 
     const $ = loadHtml(response.data as string);
     const jobListings = $('li[data-js-job]').toArray();
+    if (jobListings.length === 0 && !/no jobs matching/i.test($.text())) {
+      throw new BaytException(
+        "Bayt returned a page with no job cards and no 'no jobs matching' notice (layout changed or request blocked)"
+      );
+    }
 
     log.debug(`Found ${jobListings.length} job listing elements`);
     return jobListings;
   }
 
-  private extractJobInfo(jobElement: BaytJobElement): JobPost | null {
+  /** Throws on a card without its title link or id: that is a layout change, not a skip. */
+  private extractJobInfo(jobElement: BaytJobElement): JobPost {
     const $ = cheerio.load(jobElement);
 
-    // Find the h2 element holding the title and link
-    const jobGeneralInfo = $('h2').first();
-    if (!jobGeneralInfo.length) {
-      return null;
-    }
+    const link = $('h2 a').first();
+    const href = link.attr('href')?.trim();
+    if (!href) throw new Error('card has no title link');
+    const jobUrl = new URL(href, this.baseUrl).href;
+    const id = $('li').attr('data-job-id');
+    if (!id) throw new Error('card has no job id');
 
-    const jobTitle = jobGeneralInfo.text().trim();
-    const jobUrl = this.extractJobUrl(jobGeneralInfo);
-
-    if (!jobUrl) {
-      return null;
-    }
-
-    // Extract company name
-    const companyTag = $('div.t-nowrap.p10l');
-    const companySpan = companyTag.find('span').first();
-    const companyName = companySpan.length ? companySpan.text().trim() : null;
-
-    // Extract location
-    const locationTag = $('div.t-mute.t-small');
-    const locationStr = locationTag.length ? locationTag.text().trim() : null;
-
-    const jobId = `bayt-${Math.abs(this.hashCode(jobUrl))}`;
-
-    const location: Location = {
-      city: locationStr ?? undefined,
-      country: Country.WORLDWIDE,
-    };
+    const label = (name: string) => $(`.jb-label-${name}`).first().text().trim();
+    const active = Number(
+      $('[data-automation-jobactivedate]').attr('data-automation-jobactivedate')
+    );
 
     return {
-      id: jobId,
-      title: jobTitle,
-      companyName,
-      location,
+      id: `bayt-${id}`,
+      title: link.text().trim(),
+      companyName: $('div.job-company-location-wrapper').first().text().trim() || null,
+      location: parseLocation(label('location')),
+      isRemote: label('remote') !== '',
+      datePosted: active > 0 ? new Date(active * 1000) : null,
+      compensation: parseSalary(label('salary')),
       jobUrl,
     };
-  }
-
-  private extractJobUrl(jobGeneralInfo: cheerio.Cheerio<BaytJobElement>): string | null {
-    const aTag = jobGeneralInfo.find('a').first();
-    const href = aTag.attr('href');
-    if (aTag.length && href) {
-      return this.baseUrl + href.trim();
-    }
-    return null;
-  }
-
-  private hashCode(str: string): number {
-    let hash = 0;
-    for (let i = 0; i < str.length; i++) {
-      const char = str.charCodeAt(i);
-      hash = (hash << 5) - hash + char;
-      hash = hash & hash;
-    }
-    return hash;
   }
 }

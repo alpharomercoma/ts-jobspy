@@ -6,7 +6,7 @@ It began as a TypeScript port of [python-jobspy](https://github.com/speedyapply/
 
 ## Features
 
-- Scrapes **Indeed** & **LinkedIn** concurrently (more boards ship as they become reliably scrapable - see [Site status](#site-status))
+- Scrapes **Indeed**, **LinkedIn**, **Glassdoor**, **Naukri**, **BDJobs** & **Bayt** concurrently, plus **ZipRecruiter** and (experimental) **Google** through [a Chrome you start](#boards-that-need-a-browser) - see [Site status](#site-status)
 - **Honest results**: every scrape reports per-site status, counts, timing, and errors in `result.meta` - a blocked or failing site can never silently vanish
 - **Strict input validation**: invalid options throw a descriptive `InvalidInputError` instead of silently coercing to defaults
 - **Cross-site deduplication** (opt-in): by URL or by normalized title + company + location
@@ -20,7 +20,7 @@ It began as a TypeScript port of [python-jobspy](https://github.com/speedyapply/
 npm install ts-jobspy
 ```
 
-_Node.js >= [20.18.1](https://nodejs.org/) required (the floor set by the cheerio/undici dependency chain)_
+_Node.js >= [20.18.1](https://nodejs.org/) required (the floor set by the cheerio/undici dependency chain). Glassdoor and Bayt also need a Node.js built with OpenSSL 3.5 or newer, and `browserUrl` needs Node.js 22: a current Node.js 22, 24 or 26 has both._
 
 ## Usage
 
@@ -29,7 +29,7 @@ import { scrapeJobs } from 'ts-jobspy';
 import fs from 'node:fs';
 
 const result = await scrapeJobs({
-  sites: ['indeed', 'linkedin'], // default: the currently working sites
+  sites: ['indeed', 'linkedin', 'glassdoor'], // default: indeed and linkedin
   searchTerm: 'software engineer',
   location: 'San Francisco, CA',
   resultsWanted: 20,
@@ -61,7 +61,7 @@ All options are optional. Invalid values throw `InvalidInputError` up front - no
 scrapeJobs(options)
 ├── sites (SiteName | SiteName[]):
 │    'indeed' | 'linkedin' | 'ziprecruiter' | 'glassdoor' | 'google' | 'bayt' | 'naukri' | 'bdjobs'
-│    default: the currently working sites (indeed, linkedin)
+│    default: indeed, linkedin
 ├── searchTerm (string): at most 1000 characters
 ├── location (string): at most 500 characters
 ├── distance (number): search radius in miles, default 50
@@ -88,7 +88,9 @@ scrapeJobs(options)
 │    at most 1000 entries of at most 2048 characters
 ├── caCert (string): path to a PEM certificate bundle, trusted for every HTTPS connection
 │    (direct, through an http(s) proxy, or through a SOCKS proxy); validated when the call starts
-├── userAgent (string): at most 1024 characters, no control characters
+├── userAgent (string): at most 1024 characters, no control characters; not applied to Indeed and Naukri
+├── browserUrl (string): http(s) or ws(s) DevTools address of a Chrome you started; used for
+│    Google and ZipRecruiter only (see "Boards that need a browser"); at most 2048 characters
 ├── verbose (0 | 1 | 2): 0 errors only (default), 1 +warnings, 2 +info
 ├── linkedin ({ fetchDescription?, companyIds? }): LinkedIn-specific options; at most 100 companyIds
 └── google ({ searchTerm? }): verbatim Google Jobs query, at most 1000 characters
@@ -162,9 +164,11 @@ GraphQL API returns 100 jobs per request and dominates throughput.
   Use `siteConcurrency: 1` and modest `resultsWanted` to stay under rate limits; add
   `proxies` for large scrapes.
 - **Fingerprint**: requests send browser-like headers but Node's TLS stack, which
-  sophisticated anti-bot systems can still fingerprint. For heavy or sensitive scraping,
-  route through residential `proxies`. `userAgent` customizes LinkedIn/HTML scrapers;
-  Indeed's GraphQL API requires its fixed app user-agent, so it is left untouched there.
+  sophisticated anti-bot systems can still fingerprint. Glassdoor and Bayt refuse that
+  stack's defaults, so those two are read over HTTP/2 with a browser's TLS settings, which
+  takes OpenSSL 3.5 (an older Node.js gets an error that says so). For heavy or sensitive
+  scraping, route through residential `proxies`. `userAgent` is not applied to Indeed and
+  Naukri, whose APIs only answer their own app's user-agent.
 - **Input safety**: `searchTerm`/`location` are safely escaped into Indeed's GraphQL query
   (no injection). Options are strictly validated before any request, and unknown option
   keys are rejected rather than silently ignored.
@@ -183,33 +187,56 @@ Live status is verified daily by a [scheduled scrape-health workflow](.github/wo
 |------|--------|-------|
 | Indeed | ✅ Working | GraphQL API; fastest scraper (~30 jobs/sec), minimal rate limiting |
 | LinkedIn | ✅ Working | Guest API; rate limits around the 10th page - use proxies for large scrapes |
-| Google | 🚧 Blocked | Serves a JS-required interstitial to non-browser clients (the jobs data itself is unchanged); the scraper detects the wall and reports `error`, never a misleading `empty` |
-| Glassdoor | 🚧 Blocked | TLS fingerprinting; may work with residential proxies |
-| ZipRecruiter | 🚧 Blocked | TLS fingerprinting; US/CA only |
-| Bayt | 🚧 Blocked | TLS fingerprinting |
-| Naukri | ⚠️ Untested | India-focused; worked at last verification |
-| BDJobs | 🚧 Moved | The site migrated to an Angular SPA at bdjobs.com/h/jobs (backed by apiv1.bdjobs.com); the old search URL redirects there, which the scraper detects and reports as `error` until it is ported |
+| Glassdoor | ✅ Working | Full descriptions; needs Node.js with OpenSSL 3.5+; the domain follows `country` |
+| Naukri | ✅ Working | India-focused; descriptions are the board's short search summary |
+| BDJobs | ✅ Working | Bangladesh-focused; full descriptions |
+| Bayt | ✅ Working | Middle East-focused; needs Node.js with OpenSSL 3.5+; no descriptions (its job pages demand a browser) |
+| ZipRecruiter | 🌐 Needs `browserUrl` | US/CA only; descriptions are the board's short search summary; 6 of 6 test searches worked with a kept Chrome profile, only 3 of 6 with a new one each time (a challenge page is reported as `error`) |
+| Google | 🧪 Needs `browserUrl`, experimental | Full descriptions; Google often asks for a CAPTCHA first, which only you can answer. Tested against a recorded results page, not yet end to end against the live site |
 
-Blocked/untested sites can still be requested - the per-site `meta` entry will tell you exactly what happened (`error` with the reason, or `empty` only when the board genuinely answered with no matches).
+Glassdoor, Naukri, BDJobs, Bayt and ZipRecruiter were last verified on 2026-12-29 from a residential IP; a datacenter IP may be treated differently. Any site can be requested at any time - the per-site `meta` entry will tell you exactly what happened (`error` with the reason, or `empty` only when the board genuinely answered with no matches).
+
+### Boards that need a browser
+
+Google and ZipRecruiter refuse everything but a real browser. Start a Chrome with a profile of its own and pass its address:
+
+```bash
+# macOS: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+google-chrome --remote-debugging-port=9222 --user-data-dir="$HOME/.ts-jobspy-chrome"
+```
+
+```typescript
+await scrapeJobs({
+  sites: ['ziprecruiter', 'google'],
+  searchTerm: 'software engineer',
+  location: 'Austin, TX',
+  browserUrl: 'http://127.0.0.1:9222',
+});
+```
+
+- Each scrape opens one tab per board, reads the results page and closes the tab. It never tries to pass a CAPTCHA or challenge: the site is reported as `error`, and you can answer it yourself in that window and run the search again.
+- Keep the same profile between runs and leave some time between searches (40 seconds in our test): new, empty profiles get challenged far more often.
+- Whoever can reach the debugging port controls that browser. Keep it on `127.0.0.1`, and do not sign in to anything in that profile.
+- The browser uses its own connection: `proxies`, `caCert` and `userAgent` do not apply to these two boards when `browserUrl` is set.
 
 ## Per-site option support
 
-`searchTerm`, `offset`, `resultsWanted`, and `descriptionFormat` are honored by every site (Bayt and BDJobs are keyword-only and ignore `location`). The filter options below vary by board; when you set one a site cannot express, it is listed in that site's `meta.sites[].unsupportedOptions` (never dropped silently):
+`searchTerm`, `offset`, `resultsWanted`, and `descriptionFormat` are honored by every site (Bayt and BDJobs ignore `location`; Bayt returns no descriptions). The filter options below vary by board; when you set one a site cannot express, it is listed in that site's `meta.sites[].unsupportedOptions` (never dropped silently):
 
 | Site | location | distance | jobType | isRemote | easyApply | hoursOld |
 |------|:--------:|:--------:|:-------:|:--------:|:---------:|:--------:|
 | Indeed | ✅ | ✅ | ✅ (fulltime, parttime, contract, internship) | ✅ | ✅ | ✅ |
 | LinkedIn | ✅ | ✅ | ✅ (fulltime, parttime, contract, temporary, internship) | ✅ | ✅ | ✅ |
-| Google | ✅ | ❌ | ✅ * | ✅ * | ❌ | ✅ (coarse) * |
-| Glassdoor | ✅ | ❌ | ✅ | ✅ | ✅ | ✅ (day) |
-| ZipRecruiter | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ (day) |
+| Google (`browserUrl`) | ✅ * | ❌ | ✅ * | ✅ * | ❌ | ✅ (coarse) * |
+| Glassdoor | ✅ | ✅ (around a city) | ✅ | ✅ | ✅ | ✅ (day) |
+| ZipRecruiter (`browserUrl`) | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
 | Naukri | ✅ | ❌ | ❌ | ✅ | ❌ | ✅ (day) |
 | Bayt | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ |
-| BDJobs | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ |
+| BDJobs | ❌ | ❌ | ✅ (fulltime, parttime, contract, internship) | ✅ | ❌ | ✅ |
 
-\* Google: setting `google.searchTerm` replaces the assembled query, so `jobType`, `isRemote`, and `hoursOld` are then listed in that site's `unsupportedOptions`.
+\* Google: setting `google.searchTerm` replaces the assembled query, so `location`, `jobType`, `isRemote`, and `hoursOld` are then listed in that site's `unsupportedOptions`.
 
-Notes: Indeed's API accepts only **one** filter group per search (`hoursOld`, or `easyApply`, or `jobType`/`isRemote` together); when you combine them the lower-precedence ones are reported in `unsupportedOptions`. "(day)" means the site filters at whole-day granularity, so a sub-day `hoursOld` is applied as one day. "(coarse)" means Google maps `hoursOld` to broad buckets (today/3 days/week/month). A `jobType` value a board cannot express (for example `perdiem`, `nights`, `summer`, `volunteer`) runs the search unfiltered and is reported in `unsupportedOptions`. Support for the blocked sites reflects what their request-building code sends and is not verified live.
+Notes: Indeed's API accepts only **one** filter group per search (`hoursOld`, or `easyApply`, or `jobType`/`isRemote` together); when you combine them the lower-precedence ones are reported in `unsupportedOptions`. "(day)" means the site filters at whole-day granularity, so a sub-day `hoursOld` is applied as one day. "(coarse)" means Google maps `hoursOld` to broad buckets (today/3 days/week/month). A `jobType` value a board cannot express (for example `perdiem`, `nights`, `summer`, `volunteer`) runs the search unfiltered and is reported in `unsupportedOptions`. Glassdoor rounds `distance` up to a radius it offers (0, 5, 10, 15, 25, 50 or 100 miles). ZipRecruiter answers a search that carries filters with a challenge, so only the plain search is used.
 
 ## Limitations
 

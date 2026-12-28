@@ -202,74 +202,184 @@ function gdListing(id: number) {
 }
 
 function gdPage(from: number, count: number, nextPage?: number) {
-  return [
-    {
-      data: {
-        jobListings: {
-          jobListings: Array.from({ length: count }, (_, i) => gdListing(from + i)),
-          paginationCursors: nextPage
-            ? [{ pageNumber: nextPage, cursor: `cursor-${nextPage}` }]
-            : [],
-        },
+  return {
+    data: {
+      jobListings: {
+        jobListings: Array.from({ length: count }, (_, i) => gdListing(from + i)),
+        paginationCursors: nextPage ? [{ pageNumber: nextPage, cursor: `cursor-${nextPage}` }] : [],
       },
     },
-  ];
-}
-
-function gdDetail(id: number) {
-  return {
-    status: 200,
-    data: [{ data: { jobview: { job: { description: `<p>Detail ${id}</p>` } } } }],
   };
 }
 
-type SearchVariables = { pageNumber: number; pageCursor: string | null };
+/** One answer of a batched description query. */
+function gdDetail(id: number): unknown {
+  return { data: { jobview: { job: { description: `<p>Detail ${id}</p>` } } } };
+}
+const gdDetails = (ids: number[]): unknown => ({ status: 200, data: ids.map(gdDetail) });
+
+type SearchBody = {
+  pageNumber: number;
+  pageCursor: string | null;
+  locationId?: number;
+  locationType?: string;
+  filterParams: Array<{ filterKey: string; values: string }>;
+};
 type DetailBody = Array<{ variables: { jl: number } }>;
 
-/** Mock a Glassdoor session: CSRF + location over GET, search + detail over POST. */
+const GD_SEARCH = 'https://www.glassdoor.com/job-search-next/bff/jobSearchResultsQuery';
+const GD_GRAPH = 'https://www.glassdoor.com/graph';
+
+/** Mock a Glassdoor session: location over GET, search + detail over POST. */
 function glassdoorSession(
   pages: Record<number, unknown>,
-  detail: (id: number) => Promise<unknown> | unknown = gdDetail
+  details: (ids: number[]) => Promise<unknown> | unknown = gdDetails,
+  locations: unknown = [{ locationId: 1139, locationType: 'C' }]
 ) {
   const session = fakeSession();
   session.get.mockImplementation(async (url: string) => {
-    if (url.includes('computer-science-jobs.htm')) return { status: 200, data: '"token":"csrf"' };
-    if (url.includes('findPopularLocationAjax')) {
-      return { status: 200, data: [{ locationId: '1139', locationType: 'C' }] };
+    if (url === 'https://www.glassdoor.com/autocomplete/location') {
+      return { status: 200, data: locations };
     }
     throw new Error(`unexpected GET ${url}`);
   });
-  session.post.mockImplementation(async (_url: string, body: unknown) => {
-    if (typeof body === 'string') {
-      const [{ variables }] = JSON.parse(body) as Array<{ variables: SearchVariables }>;
-      const page = pages[variables.pageNumber];
-      if (!page) throw new Error(`no fixture for page ${variables.pageNumber}`);
+  session.post.mockImplementation(async (url: string, body: unknown) => {
+    if (url === GD_SEARCH) {
+      const page = pages[(body as SearchBody).pageNumber];
+      if (!page) throw new Error(`no fixture for page ${(body as SearchBody).pageNumber}`);
       return { status: 200, data: page };
     }
-    return detail((body as DetailBody)[0].variables.jl);
+    if (url === GD_GRAPH) return details((body as DetailBody).map((q) => q.variables.jl));
+    throw new Error(`unexpected POST ${url}`);
   });
   return session;
 }
 
-const gdSearchVariables = (session: Session): SearchVariables[] =>
-  session.post.mock.calls
-    .filter(([, body]: [string, unknown]) => typeof body === 'string')
-    .map(
-      ([, body]: [string, string]) =>
-        (JSON.parse(body) as Array<{ variables: SearchVariables }>)[0].variables
-    );
+const postsTo = <T>(session: Session, url: string): T[] =>
+  session.post.mock.calls.filter(([u]: [string]) => u === url).map(([, body]: [string, T]) => body);
 
-const gdDetailIds = (session: Session): number[] =>
-  session.post.mock.calls
-    .filter(([, body]: [string, unknown]) => typeof body !== 'string')
-    .map(([, body]: [string, DetailBody]) => body[0].variables.jl);
+const gdSearches = (session: Session): SearchBody[] => postsTo<SearchBody>(session, GD_SEARCH);
+
+/** The listing ids of each description request, one array per request. */
+const gdDetailBatches = (session: Session): number[][] =>
+  postsTo<DetailBody>(session, GD_GRAPH).map((body) => body.map((q) => q.variables.jl));
+const gdDetailIds = (session: Session): number[] => gdDetailBatches(session).flat();
+
+describe('Glassdoor: request shape', () => {
+  it('connects with the browser handshake, scoped to the board', async () => {
+    glassdoorSession({ 1: gdPage(1, 1) });
+    await new Glassdoor({}).scrape(input({ resultsWanted: 1 }));
+    expect(createSession).toHaveBeenLastCalledWith(
+      expect.objectContaining({ browserTls: true, siteDomain: 'glassdoor.com' })
+    );
+  });
+
+  it('searches the resolved location with every supported filter', async () => {
+    const session = glassdoorSession({ 1: gdPage(1, 1) });
+    const result = await new Glassdoor({}).scrape(
+      input({
+        resultsWanted: 1,
+        distance: 30,
+        hoursOld: 72,
+        easyApply: true,
+        jobType: 'fulltime' as ScraperInput['jobType'],
+      })
+    );
+    expect(session.get.mock.calls[0][1].params).toMatchObject({ term: 'Austin, TX' });
+    const [search] = gdSearches(session);
+    expect(search).toMatchObject({ locationId: 1139, locationType: 'CITY' });
+    expect(search.filterParams).toEqual(
+      expect.arrayContaining([
+        // The board offers fixed radii: round up so nothing in range is lost.
+        { filterKey: 'radius', values: '50' },
+        { filterKey: 'fromAge', values: '3' },
+        { filterKey: 'applicationType', values: '1' },
+        { filterKey: 'jobType', values: 'fulltime' },
+      ])
+    );
+    expect(result.unsupportedOptions ?? []).toEqual([]);
+  });
+
+  it('searches the whole country when no location is given, not remote jobs only', async () => {
+    const session = glassdoorSession({ 1: gdPage(1, 1) });
+    const result = await new Glassdoor({}).scrape(
+      input({ resultsWanted: 1, location: undefined, distance: 50 })
+    );
+    expect(session.get).not.toHaveBeenCalled();
+    const [search] = gdSearches(session);
+    expect(search.locationId).toBeUndefined();
+    expect(search.filterParams).toEqual([]);
+    expect(result.jobs[0].isRemote).toBe(false);
+    // A radius needs a city to be around.
+    expect(result.unsupportedOptions).toEqual(['distance']);
+  });
+
+  it('filters a remote search within the location, and marks its jobs remote', async () => {
+    const session = glassdoorSession({ 1: gdPage(1, 1) });
+    const result = await new Glassdoor({}).scrape(input({ resultsWanted: 1, isRemote: true }));
+    expect(gdSearches(session)[0]).toMatchObject({
+      locationId: 1139,
+      filterParams: [{ filterKey: 'remoteWorkType', values: '1' }],
+    });
+    // Most remote listings still name the employer's city.
+    expect(result.jobs[0].isRemote).toBe(true);
+  });
+
+  it('does not take a statewide listing for a remote one', async () => {
+    const page = gdPage(1, 2) as {
+      data: { jobListings: { jobListings: Array<{ jobview: { header: object } }> } };
+    };
+    const [texas, remote] = page.data.jobListings.jobListings;
+    Object.assign(texas.jobview.header, { locationType: 'S', locationName: 'Texas' });
+    Object.assign(remote.jobview.header, { locationType: 'S', locationName: 'Remote' });
+    glassdoorSession({ 1: page });
+    const { jobs } = await new Glassdoor({}).scrape(input({ resultsWanted: 2 }));
+    expect(jobs[0]).toMatchObject({ isRemote: false, location: { state: 'Texas' } });
+    expect(jobs[1]).toMatchObject({ isRemote: true, location: null });
+  });
+
+  it('reports an unknown location as an error', async () => {
+    glassdoorSession({}, gdDetails, []);
+    await expect(new Glassdoor({}).scrape(input({ location: 'Nowhereville' }))).rejects.toThrow(
+      /Location 'Nowhereville' not found/
+    );
+  });
+
+  it('reports a location lookup that is not a list as an error, not as "not found"', async () => {
+    glassdoorSession({}, gdDetails, '<html>Security | Glassdoor</html>');
+    await expect(new Glassdoor({}).scrape(input({}))).rejects.toThrow(/location lookup/i);
+  });
+});
+
+describe('Glassdoor: visitor cookie', () => {
+  it('sends the gdId cookie the search response set with the description requests', async () => {
+    const cookies: unknown[] = [];
+    const session: Session = glassdoorSession({}, (ids) => {
+      cookies.push(session.defaults.headers.cookie);
+      return gdDetails(ids);
+    });
+    const post = session.post.getMockImplementation() as (u: string, b: unknown) => unknown;
+    session.post.mockImplementation(async (url: string, body: unknown) =>
+      url === GD_SEARCH
+        ? {
+            status: 200,
+            headers: { 'set-cookie': ['gdId=abc-1; Path=/; Secure', '__cf_bm=zz; Path=/'] },
+            data: gdPage(1, 2),
+          }
+        : post(url, body)
+    );
+    const result = await new Glassdoor({}).scrape(input({ resultsWanted: 2 }));
+    expect(cookies).toEqual(['gdId=abc-1']);
+    expect(result.jobs.map((j) => j.description)).toEqual(['<p>Detail 1</p>', '<p>Detail 2</p>']);
+  });
+});
 
 describe('Glassdoor: offset walks from page 1 with the board cursors', () => {
   it('sends page 1 with a null cursor first, then page 2 with the cursor page 1 returned', async () => {
     const session = glassdoorSession({ 1: gdPage(1, 30, 2), 2: gdPage(31, 30, 3) });
     const result = await new Glassdoor({}).scrape(input({ resultsWanted: 2, offset: 30 }));
 
-    expect(gdSearchVariables(session)).toEqual([
+    expect(gdSearches(session)).toEqual([
       expect.objectContaining({ pageNumber: 1, pageCursor: null }),
       expect.objectContaining({ pageNumber: 2, pageCursor: 'cursor-2' }),
     ]);
@@ -281,7 +391,7 @@ describe('Glassdoor: offset walks from page 1 with the board cursors', () => {
     const session = glassdoorSession({ 1: gdPage(1, 30, 2) });
     const result = await new Glassdoor({}).scrape(input({ resultsWanted: 1, offset: 0 }));
 
-    expect(gdSearchVariables(session)).toHaveLength(1);
+    expect(gdSearches(session)).toHaveLength(1);
     expect(gdDetailIds(session)).toEqual([1]);
     expect(result.jobs.map((j) => j.id)).toEqual(['gd-1']);
     expect(result.jobs[0].description).toBe('<p>Detail 1</p>');
@@ -296,19 +406,84 @@ describe('Glassdoor: offset walks from page 1 with the board cursors', () => {
   });
 });
 
-describe('Glassdoor: a failed description fetch is recorded, never swallowed', () => {
-  it('keeps the job with a null description and records the failure', async () => {
-    const session = glassdoorSession({ 1: gdPage(1, 2) }, async (id) => {
-      if (id === 1) throw new Error('socket hang up');
-      return gdDetail(id);
+describe('Glassdoor: descriptions are fetched in batches', () => {
+  it('asks for at most 10 per request, the most the board accepts', async () => {
+    const session = glassdoorSession({ 1: gdPage(1, 30, 2) });
+    const result = await new Glassdoor({}).scrape(input({ resultsWanted: 25 }));
+
+    expect(gdDetailBatches(session).map((ids) => ids.length)).toEqual([10, 10, 5]);
+    expect(result.jobs.map((j) => j.description)).toEqual(
+      Array.from({ length: 25 }, (_, i) => `<p>Detail ${i + 1}</p>`)
+    );
+  });
+
+  it('waits as long as the board asks after a 429, then retries once', async () => {
+    jest.useFakeTimers();
+    let calls = 0;
+    const session = glassdoorSession({ 1: gdPage(1, 1) }, (ids) => {
+      calls += 1;
+      return calls === 1
+        ? { status: 429, headers: { 'retry-after': '36' }, data: {} }
+        : gdDetails(ids);
     });
+    const pending = new Glassdoor({}).scrape(input({ resultsWanted: 1 }));
+    await jest.advanceTimersByTimeAsync(35_000);
+    expect(gdDetailBatches(session)).toHaveLength(1);
+    await jest.advanceTimersByTimeAsync(2_000);
+    const result = await pending;
+    expect(gdDetailBatches(session)).toHaveLength(2);
+    expect(result.jobs[0].description).toBe('<p>Detail 1</p>');
+    expect(result.errors).toBeUndefined();
+  });
+
+  it('gives up on a second 429, and on one asking for more than a minute or two', async () => {
+    jest.useFakeTimers();
+    for (const retryAfter of ['1', '3600']) {
+      glassdoorSession({ 1: gdPage(1, 1) }, () => ({
+        status: 429,
+        headers: { 'retry-after': retryAfter },
+        data: {},
+      }));
+      const pending = new Glassdoor({}).scrape(input({ resultsWanted: 1 }));
+      await jest.advanceTimersByTimeAsync(5_000);
+      expect((await pending).errors).toEqual([
+        'job 1: description fetch failed: HTTP 429 (blocked for too many requests)',
+      ]);
+    }
+  });
+});
+
+describe('Glassdoor: a failed description fetch is recorded, never swallowed', () => {
+  it('records a listing the batch has no answer for and keeps the others', async () => {
+    const session = glassdoorSession({ 1: gdPage(1, 2) }, (ids) => ({
+      status: 200,
+      data: ids.map((id) => (id === 1 ? { data: { jobview: null } } : gdDetail(id))),
+    }));
     const result = await new Glassdoor({}).scrape(input({ resultsWanted: 2, offset: 0 }));
 
     expect(gdDetailIds(session)).toEqual([1, 2]);
     expect(result.jobs.map((j) => j.id)).toEqual(['gd-1', 'gd-2']);
     expect(result.jobs[0].description).toBeNull();
     expect(result.jobs[1].description).toBe('<p>Detail 2</p>');
-    expect(result.errors).toEqual(['job 1: description fetch failed: socket hang up']);
+    expect(result.errors).toEqual([
+      expect.stringMatching(/^job 1: description fetch failed: .*shape/),
+    ]);
+  });
+
+  it('records every job of a batch whose request failed', async () => {
+    glassdoorSession({ 1: gdPage(1, 2) }, async () => {
+      throw new Error('socket hang up');
+    });
+    const result = await new Glassdoor({}).scrape(input({ resultsWanted: 2, offset: 0 }));
+
+    expect(result.jobs.map((j) => [j.id, j.description])).toEqual([
+      ['gd-1', null],
+      ['gd-2', null],
+    ]);
+    expect(result.errors).toEqual([
+      'job 1: description fetch failed: socket hang up',
+      'job 2: description fetch failed: socket hang up',
+    ]);
   });
 
   it('records an HTTP failure on the detail query', async () => {
@@ -320,12 +495,17 @@ describe('Glassdoor: a failed description fetch is recorded, never swallowed', (
     expect(result.errors).toEqual(['job 1: description fetch failed: HTTP 500']);
   });
 
-  it('rethrows a cancellation raised during a description fetch', async () => {
-    glassdoorSession({ 1: gdPage(1, 3) }, async () => {
+  it('keeps the page it was on when cancelled between description batches', async () => {
+    let calls = 0;
+    const session = glassdoorSession({ 1: gdPage(1, 30, 2) }, async (ids) => {
+      calls += 1;
+      if (calls === 1) return gdDetails(ids);
       throw Object.assign(new Error('canceled'), { name: 'CanceledError', code: 'ERR_CANCELED' });
     });
-    await expect(
-      new Glassdoor({}).scrape(input({ resultsWanted: 3, offset: 0 }))
-    ).rejects.toMatchObject({ name: 'CanceledError' });
+    const result = await new Glassdoor({}).scrape(input({ resultsWanted: 15 }));
+    expect(gdSearches(session)).toHaveLength(1);
+    expect(result.jobs).toHaveLength(15);
+    expect(result.jobs.filter((j) => j.description)).toHaveLength(10);
+    expect(result.errors).toHaveLength(5);
   });
 });

@@ -3,6 +3,7 @@
  */
 
 import { type Compensation, CompensationInterval, type Location } from '../model';
+import { RADII } from './constant';
 
 interface PayPeriodAdjustedPay {
   p10?: number;
@@ -12,8 +13,8 @@ interface PayPeriodAdjustedPay {
 
 interface GlassdoorHeader {
   payPeriod?: string;
-  payPeriodAdjustedPay?: PayPeriodAdjustedPay;
-  payCurrency?: string;
+  payPeriodAdjustedPay?: PayPeriodAdjustedPay | null;
+  payCurrency?: string | null;
 }
 
 interface PaginationCursor {
@@ -97,4 +98,9 @@ export function getCursorForPage(
     }
   }
   return null;
+}
+
+/** The smallest radius the board offers that still covers `distance` miles. */
+export function radiusFor(distance: number): string {
+  return String(RADII.find((radius) => radius >= distance) ?? RADII[RADII.length - 1]);
 }
