@@ -16,7 +16,7 @@ import { HttpsProxyAgent } from 'https-proxy-agent';
 import { SocksProxyAgent } from 'socks-proxy-agent';
 import TurndownService from 'turndown';
 import * as cheerio from 'cheerio';
-import { assertBrowserTls, type BrowserTlsConfig, createBrowserTlsAdapter } from './browser-tls';
+import { assertBrowserTls, createBrowserTlsAdapter, proxyUrls } from './browser-tls';
 import {
   type Compensation,
   CompensationInterval,
@@ -248,6 +248,19 @@ function isOnSite(host: string, siteDomain: string | RegExp): boolean {
 }
 
 /**
+ * The absolute form of a link scraped from a board. Throws when it is not an
+ * https link on that board, so a planted `javascript:` or foreign link never
+ * becomes a jobUrl that callers open or render.
+ */
+export function boardUrl(href: string, base: string, siteDomain: string | RegExp): string {
+  const url = new URL(href, base);
+  if (url.protocol !== 'https:' || !isOnSite(url.hostname, siteDomain)) {
+    throw new Error(`card links off the board (${url.hostname || url.protocol})`);
+  }
+  return url.href;
+}
+
+/**
  * Create an axios session with optional proxy rotation and retry
  */
 export function createSession(options: SessionOptions = {}): AxiosInstance {
@@ -307,7 +320,6 @@ export function createSession(options: SessionOptions = {}): AxiosInstance {
       const proxy = proxySession.getNextProxy();
       if (proxy && proxy.http !== 'http://localhost') {
         const proxyUrl = proxy.https;
-        (config as BrowserTlsConfig).proxyKey = proxyUrl;
         if (/^socks/i.test(proxyUrl)) {
           config.httpsAgent = ca
             ? new CaSocksProxyAgent(proxyUrl, ca)
@@ -323,6 +335,7 @@ export function createSession(options: SessionOptions = {}): AxiosInstance {
             ? new CaHttpsProxyAgent(proxyUrl, ca)
             : new HttpsProxyAgent(proxyUrl);
         }
+        proxyUrls.set(config.httpsAgent, proxyUrl);
         agentAttached = true;
       }
     }

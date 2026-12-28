@@ -292,6 +292,11 @@ describe('Bayt: cards as the board serves them today', () => {
     const broken = '<li data-js-job="" data-job-id="9"><h3>Engineer</h3></li>';
     fakeSession(() => baytPage([broken]));
     await expect(new BaytScraper({}).scrape(input({}))).rejects.toThrow(/no title link/);
+    for (const href of ['javascript:alert(1)', 'https://evil.test/job/9']) {
+      const planted = `<li data-js-job="" data-job-id="9"><h2><a href="${href}">Engineer</a></h2></li>`;
+      fakeSession(() => baytPage([planted]));
+      await expect(new BaytScraper({}).scrape(input({}))).rejects.toThrow(/links off the board/);
+    }
     fakeSession(() => baytPage([broken, baytCard(1)]));
     const result = await new BaytScraper({}).scrape(input({ resultsWanted: 1 }));
     expect(result.jobs).toHaveLength(1);

@@ -86,8 +86,11 @@ const HOP_HEADERS = new Set([
   'upgrade',
 ]);
 
-/** createSession tags each proxied request so connections are pooled per proxy. */
-export type BrowserTlsConfig = InternalAxiosRequestConfig & { proxyKey?: string };
+/**
+ * The proxy URL behind each agent createSession makes, to pool connections per
+ * proxy. Kept off the request config: errors carry that, and callers log them.
+ */
+export const proxyUrls = new WeakMap<object, string>();
 
 /** Whether this Node.js build can offer the key exchange the handshake needs. */
 export function supportsBrowserTls(): boolean {
@@ -166,7 +169,7 @@ async function dial(
 }
 
 /** Open a TLS connection within the request's timeout, proxy negotiation included. */
-async function openSocket(url: URL, config: BrowserTlsConfig): Promise<tls.TLSSocket> {
+async function openSocket(url: URL, config: InternalAxiosRequestConfig): Promise<tls.TLSSocket> {
   const host = url.hostname.replace(/^\[|\]$/g, '');
   const options = {
     ...HANDSHAKE,
@@ -207,8 +210,11 @@ class SessionPool {
   private readonly sessions = new Map<string, http2.ClientHttp2Session>();
 
   /** Resolves null when the peer does not speak HTTP/2. */
-  async get(url: URL, config: BrowserTlsConfig): Promise<http2.ClientHttp2Session | null> {
-    const key = `${url.origin} ${config.proxyKey ?? ''}`;
+  async get(
+    url: URL,
+    config: InternalAxiosRequestConfig
+  ): Promise<http2.ClientHttp2Session | null> {
+    const key = `${url.origin} ${proxyUrls.get(config.httpsAgent) ?? ''}`;
     const pooled = this.sessions.get(key);
     if (pooled && !pooled.closed && !pooled.destroyed) return pooled;
 
@@ -372,7 +378,7 @@ function redirectTarget(from: URL, location: string, config: InternalAxiosReques
 export function createBrowserTlsAdapter(): AxiosAdapter {
   const pool = new SessionPool();
 
-  return async (config: BrowserTlsConfig): Promise<AxiosResponse> => {
+  return async (config: InternalAxiosRequestConfig): Promise<AxiosResponse> => {
     let url = new URL(axios.getUri(config));
     let method = (config.method ?? 'get').toUpperCase();
     let data = config.data as string | Buffer | undefined;

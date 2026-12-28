@@ -195,7 +195,7 @@ export async function scrapeJobs(options: ScrapeOptions = {}): Promise<ScrapeRes
         failed.map((o) =>
           o.failed
             ? o.thrown instanceof Error
-              ? o.thrown
+              ? withoutRequestDetails(o.thrown)
               : new Error(String(o.thrown))
             : new Error(o.errors.join('; '))
         ),
@@ -293,6 +293,19 @@ function toSiteMeta(outcome: SiteOutcome): SiteMeta {
     };
   }
   return { ...base, status: outcome.posts.length > 0 ? 'ok' : 'empty' };
+}
+
+/**
+ * An axios error carries its whole request, proxy credentials included, and
+ * callers log what we throw: keep the message, code and stack, drop the rest.
+ */
+function withoutRequestDetails(error: Error): Error {
+  const seen = new Set<unknown>();
+  for (let e: unknown = error; e instanceof Error && !seen.has(e); e = e.cause) {
+    seen.add(e);
+    for (const key of ['config', 'request', 'response']) Reflect.deleteProperty(e, key);
+  }
+  return error;
 }
 
 function toSiteError(thrown: unknown): { name: string; message: string } {

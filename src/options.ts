@@ -358,6 +358,8 @@ function assertBrowserUrl(value: unknown, name: string): string {
 /** Mirrors util's formatProxy: a bare host[:port] or user:pass@host[:port] is http. */
 function assertProxyUrl(proxy: string): void {
   const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(proxy) ? proxy : `http://${proxy}`;
+  // The entry without its credentials: error messages end up in logs.
+  const shown = proxy.replace(/^(.*:\/\/)?.*@/, '$1***@');
   let url: URL | undefined;
   try {
     url = new URL(withScheme);
@@ -366,7 +368,7 @@ function assertProxyUrl(proxy: string): void {
   }
   if (!url || !PROXY_PROTOCOLS.has(url.protocol) || url.hostname === '') {
     throw new InvalidInputError(
-      `proxies entry is not a usable proxy URL (http, https, socks4 or socks5 with a host): ${proxy}`
+      `proxies entry is not a usable proxy URL (http, https, socks4 or socks5 with a host): ${shown}`
     );
   }
   try {
@@ -374,7 +376,7 @@ function assertProxyUrl(proxy: string): void {
     decodeURIComponent(url.password);
   } catch {
     throw new InvalidInputError(
-      `proxies entry has credentials that are not valid percent-encoding: ${proxy}`
+      `proxies entry has credentials that are not valid percent-encoding: ${shown}`
     );
   }
 }

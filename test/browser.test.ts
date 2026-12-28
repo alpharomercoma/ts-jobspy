@@ -7,7 +7,7 @@ import { BrowserTab, type PageState } from '../src/browser';
 import { Google } from '../src/google';
 import { splitCards } from '../src/google/util';
 import { DescriptionFormat, type ScraperInput } from '../src/model';
-import { parsePay, parseRelativeDate } from '../src/util';
+import { boardUrl, parsePay, parseRelativeDate } from '../src/util';
 import { ZipRecruiter } from '../src/ziprecruiter';
 import { readJobCards } from '../src/ziprecruiter/util';
 
@@ -355,6 +355,35 @@ describe('ZipRecruiter through browserUrl', () => {
       { url: 'https://www.ziprecruiter.com/', html: '<title>Just a moment...</title>' },
     ]);
     await expect(new ZipRecruiter({}).scrape(input())).rejects.toThrow(/challenge/i);
+  });
+});
+
+describe('boardUrl', () => {
+  const resolve = (href: string) => boardUrl(href, 'https://www.site.test', 'site.test');
+  it('resolves links that stay on the board', () => {
+    expect(resolve('/job/1?a=b')).toBe('https://www.site.test/job/1?a=b');
+    expect(resolve('https://jobs.site.test/1')).toBe('https://jobs.site.test/1');
+  });
+  it.each([
+    'javascript:alert(1)',
+    'data:text/html,x',
+    'http://www.site.test/1',
+    '//evil.test/1',
+    'https://site.test.evil.test/1',
+    'https://www.site.test@evil.test/1',
+  ])('refuses %s', (href) => {
+    expect(() => resolve(href)).toThrow(/links off the board/);
+  });
+  it('guards the job links of both browser boards', async () => {
+    const card = { ...zipCard('k1'), rawCanonicalZipJobPageUrl: 'javascript:alert(1)' };
+    scriptedTab([zipPage([card])]);
+    await expect(new ZipRecruiter({}).scrape(input())).rejects.toThrow(/links off the board/);
+    const html = googleCard('A').replace(
+      'https://www.google.com/search',
+      'https://evil.test/search'
+    );
+    scriptedTab([google(html), google(html)]);
+    await expect(new Google({}).scrape(input())).rejects.toThrow(/links off the board/);
   });
 });
 

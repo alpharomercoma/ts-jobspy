@@ -270,6 +270,22 @@ onSupported('browserTls connections', () => {
     stream.end('ok');
   };
 
+  it.each([
+    ['http', startProxy],
+    ['socks5', startSocks],
+  ])('keeps two logins on one %s gateway apart', async (_name, start) => {
+    const { port } = await origin(ok);
+    const proxy = await start();
+    try {
+      const logins = ['a', 'b'].map((user) => proxy.url.replace('://', `://${user}:pw@`));
+      const s = session({ proxies: logins });
+      for (let i = 0; i < 4; i++) await s.get(`https://127.0.0.1:${port}/`);
+      expect(proxy.connects).toHaveLength(2);
+    } finally {
+      proxy.close();
+    }
+  });
+
   it('reuses one connection for sequential requests', async () => {
     const o = await origin(ok);
     const s = session();

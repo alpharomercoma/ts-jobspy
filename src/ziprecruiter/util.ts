@@ -3,7 +3,7 @@
  */
 
 import { Country, type JobPost, JobType, type ScraperInput } from '../model';
-import { getEnumFromJobType, parsePay, parseRelativeDate } from '../util';
+import { boardUrl, getEnumFromJobType, parsePay, parseRelativeDate } from '../util';
 
 /**
  * Build query parameters for ZipRecruiter API
@@ -120,8 +120,11 @@ export function cardToJob(card: JobCard, baseUrl: string): JobPost {
     title: card.title,
     companyName: card.company?.name || null,
     companyLogo: card.companyLogo?.logoUrl || null,
-    jobUrl: new URL(card.rawCanonicalZipJobPageUrl || `/jobs//j?lvk=${card.listingKey}`, baseUrl)
-      .href,
+    jobUrl: boardUrl(
+      card.rawCanonicalZipJobPageUrl || `/jobs//j?lvk=${card.listingKey}`,
+      baseUrl,
+      'ziprecruiter.com'
+    ),
     location: {
       city: location?.city || undefined,
       state: location?.stateCode || undefined,

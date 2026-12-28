@@ -27,14 +27,10 @@ import {
 } from '../util';
 import { BrowserTab, type PageState } from '../browser';
 import { GoogleJobsException, RateLimitException } from '../exception';
-import { ASYNC_PARAM, HEADERS_INITIAL, HEADERS_JOBS, WALL_MARKERS } from './constant';
+import { ASYNC_PARAM, HEADERS_INITIAL, HEADERS_JOBS, SITE_DOMAIN, WALL_MARKERS } from './constant';
 import { findJobInfo, findJobInfoInitialPage, parseCard, splitCards } from './util';
 
 const log = createLogger('Google');
-
-// Google answers from locale domains (google.com.ph, google.co.uk) and the
-// consent host; a look-alike such as google.com.evil.example does not match.
-const SITE_DOMAIN = /(^|\.)google\.[a-z]{2,3}(\.[a-z]{2})?$/;
 
 /** How long a page may take to show its cards, and to add more after a scroll. */
 const PAGE_MS = 30_000;

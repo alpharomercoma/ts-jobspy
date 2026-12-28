@@ -9,7 +9,7 @@ import type { AxiosInstance } from 'axios';
 import * as cheerio from 'cheerio';
 import type { AnyNode } from 'domhandler';
 import { type JobPost, type JobResponse, type ScraperInput, Site, type Scraper } from '../model';
-import { createSession, createLogger, randomDelay, loadHtml } from '../util';
+import { boardUrl, createSession, createLogger, randomDelay, loadHtml } from '../util';
 import { BaytException, JobSpyException, RateLimitException } from '../exception';
 import { parseLocation, parseSalary } from './util';
 
@@ -193,7 +193,7 @@ export class BaytScraper implements Scraper {
     const link = $('h2 a').first();
     const href = link.attr('href')?.trim();
     if (!href) throw new Error('card has no title link');
-    const jobUrl = new URL(href, this.baseUrl).href;
+    const jobUrl = boardUrl(href, this.baseUrl, 'bayt.com');
     const id = $('li').attr('data-job-id');
     if (!id) throw new Error('card has no job id');
 

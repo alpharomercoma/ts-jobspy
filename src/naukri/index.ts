@@ -20,6 +20,7 @@ import {
   Site,
 } from '../model';
 import {
+  boardUrl,
   createLogger,
   createSession,
   extractEmailsFromText,
@@ -287,7 +288,7 @@ export class Naukri implements Scraper {
     const compensation = this.getCompensation(job.placeholders);
     const datePosted = this.parseDate(job.footerPlaceholderLabel, job.createdDate);
 
-    const jobUrl = `https://www.naukri.com${job.jdURL ?? `/job/${jobId}`}`;
+    const jobUrl = boardUrl(job.jdURL ?? `/job/${jobId}`, 'https://www.naukri.com', 'naukri.com');
     // The description is always present in Naukri's search response, so use it
     // directly - it must not be gated behind linkedinFetchDescription.
     const rawDescription = job.jobDescription ?? null;

@@ -461,3 +461,9 @@ Round 1 findings on the transport and the four plain-request boards were all val
 Found by our own checks: `splitCards` was quadratic (145 s on a 1 MB page of unclosed tags; now linear, with a test), and the connect timeout of `BrowserTab` stayed armed and cut every browser scrape at 30 s (now a test).
 
 Stress harness (27 transport abuse scenarios) against Indeed, LinkedIn, Glassdoor, Bayt, BDJobs and Naukri: always `error` for a broken answer, never `empty`, no hang, no unhandled rejection. Its test certificates expired on 2026-10-16 and must be renewed before the next run in `../ts-jobspy-stress`; `../ts-jobspy-unblock/stress` is a copy with new ones that also covers the four boards.
+
+### Automated security review of the commit (3 findings, all valid, all fixed with tests)
+
+- **Proxy credentials in thrown errors**: with `strict: true` the rejected errors were axios errors carrying their request config, and with it the proxy URL and password. Already so in 3.0.1 for http proxies; the new transport had extended it to SOCKS. `withoutRequestDetails` (src/index.ts) now drops config, request and response from the whole cause chain, and validation messages show a proxy as `***@host`. `meta.sites[].error` never carried them (test/proxy-credentials.test.ts).
+- **Links off the board** (Bayt, ZipRecruiter): a planted `javascript:` or foreign link could become a `jobUrl`. `boardUrl` (src/util.ts) requires https on the board's own domain; Google and Naukri use it too.
+

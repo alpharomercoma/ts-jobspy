@@ -3,7 +3,9 @@
  */
 
 import type { JobPost } from '../model';
+import { SITE_DOMAIN } from './constant';
 import {
+  boardUrl,
   createLogger,
   extractEmailsFromText,
   getEnumFromJobType,
@@ -70,11 +72,12 @@ export function splitCards(html: string): string[] {
  */
 export function parseCard(html: string, format: (html: string) => string): JobPost {
   const $ = loadHtml(html.replace(/<(\/?)template\b/g, '<$1div'));
-  const jobUrl = $('[data-share-url]').attr('data-share-url') ?? '';
-  const id = jobUrl.match(/[?&]htidocid=([^&]+)/)?.[1];
+  const shareUrl = $('[data-share-url]').attr('data-share-url') ?? '';
+  const id = shareUrl.match(/[?&]htidocid=([^&]+)/)?.[1];
   const heading = $('[role=heading]').first();
   const title = heading.text().trim();
   if (!id || !title) throw new Error('card has no job id or title');
+  const jobUrl = boardUrl(shareUrl, 'https://www.google.com', SITE_DOMAIN);
 
   // "Uber · San Francisco, CA · via Jobs.uber.com"
   const [companyName, place] = heading

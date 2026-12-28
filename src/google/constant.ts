@@ -3,6 +3,12 @@
  */
 
 /**
+ * Google answers from locale domains (google.com.ph, google.co.uk) and the
+ * consent host; a look-alike such as google.com.evil.example does not match.
+ */
+export const SITE_DOMAIN = /(^|\.)google\.[a-z]{2,3}(\.[a-z]{2})?$/;
+
+/**
  * Markers of Google's non-browser interstitials. A 200 carrying any of these is
  * a block (JavaScript-required page, consent wall, or "unusual traffic" sorry
  * page), not a results page, so the scraper must error rather than report
