@@ -25,11 +25,16 @@ describe('proxy credentials', () => {
     20_000
   );
 
-  it.each([`ftp://user:${SECRET}@h`, `http://user:${SECRET}%@h`, `user:${SECRET}%@h`])(
-    'stay out of the validation message for %s',
-    (proxies) => {
-      expect(() => resolveOptions({ proxies })).toThrow(/proxies entry/);
-      expect(() => resolveOptions({ proxies })).not.toThrow(SECRET);
-    }
-  );
+  it.each([
+    `ftp://user:${SECRET}@h`,
+    `http://user:${SECRET}%@h`,
+    `user:${SECRET}%@h`,
+    `10.0.0.1:8080:user:${SECRET}`,
+    `http://user:${SECRET}\n@h:99999`,
+    `http://user:${SECRET}`,
+  ])('stay out of the validation message for %j, which names the entry by position', (bad) => {
+    const attempt = () => resolveOptions({ proxies: ['http://ok.test:1', bad] });
+    expect(attempt).toThrow(/proxies\[1\]/);
+    expect(attempt).not.toThrow(SECRET);
+  });
 });

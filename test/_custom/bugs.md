@@ -464,6 +464,6 @@ Stress harness (27 transport abuse scenarios) against Indeed, LinkedIn, Glassdoo
 
 ### Automated security review of the commit (3 findings, all valid, all fixed with tests)
 
-- **Proxy credentials in thrown errors**: with `strict: true` the rejected errors were axios errors carrying their request config, and with it the proxy URL and password. Already so in 3.0.1 for http proxies; the new transport had extended it to SOCKS. `withoutRequestDetails` (src/index.ts) now drops config, request and response from the whole cause chain, and validation messages show a proxy as `***@host`. `meta.sites[].error` never carried them (test/proxy-credentials.test.ts).
+- **Proxy credentials in thrown errors**: with `strict: true` the rejected errors were axios errors carrying their request config, and with it the proxy URL and password. Already so in 3.0.1 for http proxies; the new transport had extended it to SOCKS. `withoutRequestDetails` (src/index.ts) now drops config, request and response from the whole cause chain, and validation messages name a bad entry by position (`proxies[1]`) and never print it: a first fix masked only the part before an `@`, which still printed `host:port:user:pass` entries. `meta.sites[].error` never carried them (test/proxy-credentials.test.ts).
 - **Links off the board** (Bayt, ZipRecruiter): a planted `javascript:` or foreign link could become a `jobUrl`. `boardUrl` (src/util.ts) requires https on the board's own domain; Google and Naukri use it too.
-
+- **Google domain pattern** (second review): it accepted any `google.<2-3 letters>.<2 letters>`, such as `google.abc.de`. It now accepts only `google.com`, `google.cat`, `google.<cc>`, `google.co.<cc>` and `google.com.<cc>`.

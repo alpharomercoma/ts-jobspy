@@ -355,11 +355,12 @@ function assertBrowserUrl(value: unknown, name: string): string {
   return text;
 }
 
-/** Mirrors util's formatProxy: a bare host[:port] or user:pass@host[:port] is http. */
-function assertProxyUrl(proxy: string): void {
+/**
+ * Mirrors util's formatProxy: a bare host[:port] or user:pass@host[:port] is http.
+ * Errors name the entry by position: its text can hold a password in any shape.
+ */
+function assertProxyUrl(proxy: string, index: number): void {
   const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(proxy) ? proxy : `http://${proxy}`;
-  // The entry without its credentials: error messages end up in logs.
-  const shown = proxy.replace(/^(.*:\/\/)?.*@/, '$1***@');
   let url: URL | undefined;
   try {
     url = new URL(withScheme);
@@ -368,7 +369,7 @@ function assertProxyUrl(proxy: string): void {
   }
   if (!url || !PROXY_PROTOCOLS.has(url.protocol) || url.hostname === '') {
     throw new InvalidInputError(
-      `proxies entry is not a usable proxy URL (http, https, socks4 or socks5 with a host): ${shown}`
+      `proxies[${index}] is not a usable proxy URL (http, https, socks4 or socks5 with a host)`
     );
   }
   try {
@@ -376,7 +377,7 @@ function assertProxyUrl(proxy: string): void {
     decodeURIComponent(url.password);
   } catch {
     throw new InvalidInputError(
-      `proxies entry has credentials that are not valid percent-encoding: ${shown}`
+      `proxies[${index}] has credentials that are not valid percent-encoding`
     );
   }
 }
@@ -602,13 +603,13 @@ export function resolveOptions(options: ScrapeOptions): ResolvedOptions {
         `proxies must have at most ${MAX_PROXIES} entries, got ${proxies.length}`
       );
     }
-    for (const proxy of proxies) {
+    for (const [index, proxy] of proxies.entries()) {
       if (proxy.length > MAX_PROXY_LENGTH) {
         throw new InvalidInputError(
-          `proxies entry must be at most ${MAX_PROXY_LENGTH} characters, got ${proxy.length}`
+          `proxies[${index}] must be at most ${MAX_PROXY_LENGTH} characters, got ${proxy.length}`
         );
       }
-      assertProxyUrl(proxy);
+      assertProxyUrl(proxy, index);
     }
   }
 
