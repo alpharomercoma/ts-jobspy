@@ -464,6 +464,18 @@ Stress harness (27 transport abuse scenarios) against Indeed, LinkedIn, Glassdoo
 
 ### Automated security review of the commit (3 findings, all valid, all fixed with tests)
 
-- **Proxy credentials in thrown errors**: with `strict: true` the rejected errors were axios errors carrying their request config, and with it the proxy URL and password. Already so in 3.0.1 for http proxies; the new transport had extended it to SOCKS. `withoutRequestDetails` (src/index.ts) now drops config, request and response from the whole cause chain, and validation messages name a bad entry by position (`proxies[1]`) and never print it: a first fix masked only the part before an `@`, which still printed `host:port:user:pass` entries. `meta.sites[].error` never carried them (test/proxy-credentials.test.ts).
+- **Proxy credentials in thrown errors**: with `strict: true` the rejected errors were axios errors carrying their request config, and with it the proxy URL and password. Already so in 3.0.1 for http proxies; the new transport had extended it to SOCKS. `withoutRequestDetails` (src/index.ts) now keeps only name, message, stack, code and cause along the whole cause chain, and validation messages name a bad entry by position (`proxies[1]`) and never print it: a first fix masked only the part before an `@`, which still printed `host:port:user:pass` entries. `meta.sites[].error` never carried them (test/proxy-credentials.test.ts).
 - **Links off the board** (Bayt, ZipRecruiter): a planted `javascript:` or foreign link could become a `jobUrl`. `boardUrl` (src/util.ts) requires https on the board's own domain; Google and Naukri use it too.
 - **Google domain pattern** (second review): it accepted any `google.<2-3 letters>.<2 letters>`, such as `google.abc.de`. It now accepts only `google.com`, `google.cat`, `google.<cc>`, `google.co.<cc>` and `google.com.<cc>`.
+
+### Round 3: codex and agy on the two security commits
+
+Both found the same first two defects independently.
+
+- Fixed: with a SOCKS proxy, `strict: true` errors still held the password at `cause.options.proxy.password`, a non-enumerable field that `inspect` and JSON skip, so the first test passed over it. The error is now reduced to an allowlist of fields and the test looks at hidden ones.
+- Fixed: Google's non-browser parser and the fields `jobUrlDirect`, `companyUrl`, `companyUrlDirect`, `companyLogo` and `bannerPhotoUrl` of every board could carry a `javascript:` or `data:` link. `toJob` checks them all: a bad field becomes null, a job whose own link is bad is recorded as an error. A live sample from before the change (110 jobs, five boards; Glassdoor's search failed in that run) held only http and https links in these fields, and the same boards filled as many of them afterwards.
+- Fixed: `boardUrl` accepted a login or a port in the link; an empty Naukri `jdURL` gave the site root as the job link.
+- Fixed (test only): the pooling test now proves the two connections belong to two logins.
+- Kept: `SITE_DOMAIN` accepts any country code after `google.`. Only Google itself can put a link or redirect there, and a fixed list would refuse real users when it goes stale.
+
+Seen once, cause unknown: on 2026-12-29 one Glassdoor search inside a six-board call returned `error`; the probe did not keep the message. The next 8 searches, 6 of them the identical call, were all `ok`. LinkedIn answered HTTP 429 in 1 of the 6 repeats.

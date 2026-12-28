@@ -18,7 +18,14 @@ import {
   Site,
 } from './model';
 
-import { convertToAnnual, createLogger, extractSalary, setLoggerLevel, sanitizeHtml } from './util';
+import {
+  convertToAnnual,
+  createLogger,
+  extractSalary,
+  isWebUrl,
+  sanitizeHtml,
+  setLoggerLevel,
+} from './util';
 
 import { dedupeJobs } from './dedupe';
 import {
@@ -295,15 +302,30 @@ function toSiteMeta(outcome: SiteOutcome): SiteMeta {
   return { ...base, status: outcome.posts.length > 0 ? 'ok' : 'empty' };
 }
 
+const SAFE_ERROR_FIELDS: ReadonlySet<PropertyKey> = new Set([
+  'name',
+  'message',
+  'stack',
+  'code',
+  'cause',
+]);
+
 /**
- * An axios error carries its whole request, proxy credentials included, and
- * callers log what we throw: keep the message, code and stack, drop the rest.
+ * Axios and SOCKS errors carry the request or proxy they failed on, password
+ * included and partly in hidden fields, and callers log what we throw: keep
+ * only the fields that describe the failure, along the whole cause chain.
  */
 function withoutRequestDetails(error: Error): Error {
   const seen = new Set<unknown>();
-  for (let e: unknown = error; e instanceof Error && !seen.has(e); e = e.cause) {
+  for (let e = error; !seen.has(e); e = e.cause) {
     seen.add(e);
-    for (const key of ['config', 'request', 'response']) Reflect.deleteProperty(e, key);
+    for (const key of Reflect.ownKeys(e)) {
+      if (!SAFE_ERROR_FIELDS.has(key)) Reflect.deleteProperty(e, key);
+    }
+    if (!(e.cause instanceof Error)) {
+      Reflect.deleteProperty(e, 'cause');
+      break;
+    }
   }
   return error;
 }
@@ -441,7 +463,13 @@ function saneRange(minAmount: number | null, maxAmount: number | null): boolean 
 }
 
 /** Flatten a scraper's JobPost into the public Job shape. */
+function webUrlOrNull(link: string | null | undefined): string | null {
+  return link && isWebUrl(link) ? link : null;
+}
+
 function toJob(post: JobPost, site: string, resolved: ResolvedOptions): Job {
+  if (!isWebUrl(post.jobUrl)) throw new Error('its link is not a web address');
+
   let interval: string | null = null;
   let minAmount: number | null = null;
   let maxAmount: number | null = null;
@@ -516,7 +544,7 @@ function toJob(post: JobPost, site: string, resolved: ResolvedOptions): Job {
     id: post.id,
     site: site as SiteName,
     jobUrl: post.jobUrl,
-    jobUrlDirect: post.jobUrlDirect ?? null,
+    jobUrlDirect: webUrlOrNull(post.jobUrlDirect),
     title: post.title,
     company: post.companyName,
     location: post.location ? displayLocation(post.location) : null,
@@ -541,10 +569,10 @@ function toJob(post: JobPost, site: string, resolved: ResolvedOptions): Job {
         ? sanitizeHtml(post.description)
         : (post.description ?? null),
     companyIndustry: post.companyIndustry ?? null,
-    companyUrl: post.companyUrl ?? null,
-    companyLogo: post.companyLogo ?? null,
-    bannerPhotoUrl: post.bannerPhotoUrl ?? null,
-    companyUrlDirect: post.companyUrlDirect ?? null,
+    companyUrl: webUrlOrNull(post.companyUrl),
+    companyLogo: webUrlOrNull(post.companyLogo),
+    bannerPhotoUrl: webUrlOrNull(post.bannerPhotoUrl),
+    companyUrlDirect: webUrlOrNull(post.companyUrlDirect),
     companyAddresses: post.companyAddresses ?? null,
     companyNumEmployees: post.companyNumEmployees ?? null,
     companyRevenue: post.companyRevenue ?? null,

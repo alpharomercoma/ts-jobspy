@@ -346,6 +346,24 @@ function nkPage(ids: number[]) {
 const nkIds = (from: number, to: number) =>
   Array.from({ length: to - from + 1 }, (_, i) => from + i);
 
+describe('Naukri: job links', () => {
+  it('falls back to the job id without a link, and refuses one off the board', async () => {
+    const { Naukri } = await import('../src/naukri');
+    const page = (jdURL: string) => ({
+      status: 200,
+      data: { jobDetails: [{ ...nkJob(1), jdURL }] },
+    });
+    fakeSession(() => page(''));
+    const { jobs } = await new Naukri({}).scrape(input({ resultsWanted: 1 }));
+    expect(jobs[0].jobUrl).toBe('https://www.naukri.com/job/1');
+    fakeSession(() => page('https://evil.test/1'));
+    const refused = await new Naukri({}).scrape(input({ resultsWanted: 1 }));
+    // No jobs plus a recorded error is what scrapeJobs reports as 'error', not 'empty'.
+    expect(refused.jobs).toHaveLength(0);
+    expect(refused.errors?.join()).toMatch(/links off the board/);
+  });
+});
+
 describe('Naukri: a page that adds no new jobs ends paging', () => {
   it('stops after the same full page comes back twice', async () => {
     jest.useFakeTimers();

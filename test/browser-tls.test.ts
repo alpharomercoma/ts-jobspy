@@ -281,6 +281,8 @@ onSupported('browserTls connections', () => {
       const s = session({ proxies: logins });
       for (let i = 0; i < 4; i++) await s.get(`https://127.0.0.1:${port}/`);
       expect(proxy.connects).toHaveLength(2);
+      // The SOCKS helper asks for no login, so only the HTTP one can tell them apart.
+      if ('logins' in proxy) expect(new Set(proxy.logins).size).toBe(2);
     } finally {
       proxy.close();
     }

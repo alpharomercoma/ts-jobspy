@@ -8,8 +8,14 @@ import path from 'node:path';
 const TLS_DIR = path.join(__dirname, '..', 'fixtures', 'tls');
 
 /** A plain forward proxy: CONNECT opens a TCP pipe to the requested host. */
-export function startProxy(): Promise<{ url: string; connects: number[]; close: () => void }> {
+export function startProxy(): Promise<{
+  url: string;
+  connects: number[];
+  logins: (string | undefined)[];
+  close: () => void;
+}> {
   const connects: number[] = [];
+  const logins: (string | undefined)[] = [];
   const proxy = http.createServer((_req, res) => {
     res.writeHead(405);
     res.end();
@@ -17,6 +23,7 @@ export function startProxy(): Promise<{ url: string; connects: number[]; close: 
   proxy.on('connect', (req, clientSocket, head) => {
     const [host, port] = String(req.url).split(':');
     connects.push(Number(port));
+    logins.push(req.headers['proxy-authorization']);
     const upstream = net.connect(Number(port), host, () => {
       clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
       upstream.write(head);
@@ -31,6 +38,7 @@ export function startProxy(): Promise<{ url: string; connects: number[]; close: 
       resolve({
         url: `http://127.0.0.1:${(proxy.address() as AddressInfo).port}`,
         connects,
+        logins,
         close: () => proxy.close(),
       })
     )

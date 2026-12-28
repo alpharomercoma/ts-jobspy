@@ -371,6 +371,8 @@ describe('boardUrl', () => {
     '//evil.test/1',
     'https://site.test.evil.test/1',
     'https://www.site.test@evil.test/1',
+    'https://evil.test@www.site.test/1',
+    'https://www.site.test:444/1',
   ])('refuses %s', (href) => {
     expect(() => resolve(href)).toThrow(/links off the board/);
   });

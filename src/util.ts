@@ -248,13 +248,32 @@ function isOnSite(host: string, siteDomain: string | RegExp): boolean {
 }
 
 /**
+ * Whether a scraped link is safe to open: not a script or data URL, and no login
+ * in front of the host that disguises where it leads. A link without a scheme
+ * (www.acme.com) is harmless and passes.
+ */
+export function isWebUrl(link: string): boolean {
+  try {
+    const url = new URL(link, 'https://board.invalid');
+    return /^https?:$/.test(url.protocol) && !url.username && !url.password;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * The absolute form of a link scraped from a board. Throws when it is not an
  * https link on that board, so a planted `javascript:` or foreign link never
  * becomes a jobUrl that callers open or render.
  */
 export function boardUrl(href: string, base: string, siteDomain: string | RegExp): string {
   const url = new URL(href, base);
-  if (url.protocol !== 'https:' || !isOnSite(url.hostname, siteDomain)) {
+  if (
+    url.protocol !== 'https:' ||
+    url.port ||
+    !isWebUrl(url.href) ||
+    !isOnSite(url.hostname, siteDomain)
+  ) {
     throw new Error(`card links off the board (${url.hostname || url.protocol})`);
   }
   return url.href;
