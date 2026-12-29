@@ -59,26 +59,13 @@ export class BrowserTab {
     private readonly options: TabOptions
   ) {
     socket.addEventListener('message', ({ data }) => {
-      let message: {
-        id?: number;
-        result?: Record<string, unknown>;
-        error?: { message: string };
-      } | null = null;
+      // Whatever arrives, nothing may throw out of here: it would end the caller's process.
       try {
-        message = JSON.parse(String(data));
+        this.receive(String(data));
       } catch {
-        // Handled with null below. A throw in here would end the caller's process.
-      }
-      if (!message) {
         this.failAll(new Error('browserUrl did not speak the DevTools protocol'));
         socket.close();
-        return;
       }
-      const command = message.id === undefined ? undefined : this.pending.get(message.id);
-      if (!command) return;
-      this.pending.delete(message.id as number);
-      if (message.error) command.reject(new Error(`browser: ${message.error.message}`));
-      else command.resolve(message.result ?? {});
     });
     const fail = () => this.failAll(new Error('the browser closed the connection'));
     socket.addEventListener('close', fail);
@@ -159,6 +146,17 @@ export class BrowserTab {
       );
     }
     this.socket.close();
+  }
+
+  private receive(data: string): void {
+    const { id, result, error } = JSON.parse(data) as {
+      id?: number;
+      result?: Record<string, unknown>;
+      error?: { message: string };
+    };
+    const command = id === undefined ? undefined : this.pending.get(id);
+    if (error) command?.reject(new Error(`browser: ${error.message}`));
+    else command?.resolve(result ?? {});
   }
 
   private readonly onAbort = () => this.failAll(new DOMException('Aborted', 'AbortError'));

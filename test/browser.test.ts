@@ -125,11 +125,14 @@ describe('BrowserTab', () => {
   });
 
   // Node turns a throw inside a socket listener into an uncaught exception.
-  it.each(['not json', 'null'])('fails the scrape, not the process, on %j', async (noise) => {
-    browser = fakeBrowser([], noise);
-    await expect(openTab()).rejects.toThrow(/did not speak the DevTools protocol/);
-    expect(browser.closed()).toBe(true);
-  });
+  it.each(['not json', 'null', '{"id":1,"error":{"message":{"toString":null}}}'])(
+    'fails the scrape, not the process, on %j',
+    async (noise) => {
+      browser = fakeBrowser([], noise);
+      await expect(openTab()).rejects.toThrow(/did not speak the DevTools protocol/);
+      expect(browser.closed()).toBe(true);
+    }
+  );
 
   it('says which runtime is needed when there is no WebSocket', async () => {
     browser = fakeBrowser([]);

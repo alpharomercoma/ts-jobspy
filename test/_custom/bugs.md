@@ -498,7 +498,7 @@ codex on the last two commits (agy's quota was used up again):
 
 codex reviewed the whole difference to 3.0.1. agy could not: its quota is used up until about 2027-01-04.
 
-- Fixed: a message from `browserUrl` that is not a JSON object threw inside the socket listener, which ends the caller's process. It now fails the search.
+- Fixed: a malformed message from `browserUrl` threw inside the socket listener, which ends the caller's process. It now fails the search. A first fix guarded only the parsing; codex broke it with an error message that is no text, so the whole listener is guarded now.
 - Fixed: the no-match pattern accepted any character in place of the quotes. It now takes the characters the live pages use, or straight quotes.
 - Kept: Chrome loads what the board's page asks for, from any host, before the scraper sees where the tab ended up. That is how the page loads for a person too, and blocking other hosts breaks the pages. README says so.
 - Kept: `userAgent` does not apply to Naukri. 3.0.1 listed Naukri as blocked, and it refuses any other identity.
