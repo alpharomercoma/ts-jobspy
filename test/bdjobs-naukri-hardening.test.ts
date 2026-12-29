@@ -430,3 +430,72 @@ describe('Naukri: request and honesty', () => {
     });
   });
 });
+
+describe('Naukri: HTTP 500', () => {
+  // Recorded live 2026-12-29: its search backend times out on very broad terms.
+  const timedOut = {
+    status: 500,
+    data: { message: 'I/O error on POST request: Read timed out', statusCode: 500, data: null },
+  };
+  /** Answers in order, repeating the last one. */
+  const inTurn = (...answers: FakeResponse[]) => {
+    const get = fakeSession(() => answers[Math.min(get.mock.calls.length, answers.length) - 1]);
+    return get;
+  };
+  const run = async (options: Partial<ScraperInput>) => {
+    jest.useFakeTimers();
+    const { Naukri } = await import('../src/naukri');
+    const settled = new Naukri({}).scrape(input(options)).then(
+      (result) => ({ result, error: undefined }),
+      (error: Error) => ({ result: undefined, error })
+    );
+    await jest.runAllTimersAsync();
+    return settled;
+  };
+
+  it('asks once more for the same page, on every page, and records no error', async () => {
+    const get = inTurn(timedOut, nkPage(nkIds(1, 20)), timedOut, nkPage(nkIds(21, 40)));
+    const { result } = await run({ resultsWanted: 40 });
+    expect(result?.jobs).toHaveLength(40);
+    expect(result?.errors).toBeUndefined();
+    expect(get.mock.calls.map(([, config]) => config.params.pageNo)).toEqual([1, 1, 2, 2]);
+    expect(get.mock.calls[1][1].params).toEqual(get.mock.calls[0][1].params);
+  });
+
+  it('gives up after the second, keeping the jobs it has', async () => {
+    const first = inTurn(timedOut);
+    expect((await run({})).error?.message).toMatch(/status code 500/);
+    expect(first).toHaveBeenCalledTimes(2);
+
+    const later = inTurn(nkPage(nkIds(1, 20)), timedOut);
+    const { result } = await run({ resultsWanted: 40 });
+    expect(result?.jobs).toHaveLength(20);
+    expect(result?.errors).toEqual(['page 2: Naukri API responded with status code 500']);
+    expect(later).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([403, 406, 429, 502, 503])('asks only once on HTTP %d', async (status) => {
+    const get = inTurn({ status, data: '' });
+    expect((await run({})).error).toBeDefined();
+    expect(get).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports a refusal that follows a 500 as what it is', async () => {
+    const get = inTurn(timedOut, { status: 429, data: '' });
+    expect((await run({})).error?.name).toBe('RateLimitException');
+    expect(get).toHaveBeenCalledTimes(2);
+  });
+
+  it('stops at once when cancelled during the pause, keeping the jobs it has', async () => {
+    const cancel = new AbortController();
+    const get = fakeSession(() => {
+      if (get.mock.calls.length === 1) return nkPage(nkIds(1, 20));
+      queueMicrotask(() => cancel.abort());
+      return timedOut;
+    });
+    const { result } = await run({ resultsWanted: 40, signal: cancel.signal });
+    expect(result?.jobs).toHaveLength(20);
+    expect(result?.errors?.join()).toMatch(/Aborted/);
+    expect(get).toHaveBeenCalledTimes(2);
+  });
+});

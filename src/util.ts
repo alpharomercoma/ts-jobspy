@@ -311,8 +311,10 @@ export function createSession(options: SessionOptions = {}): AxiosInstance {
     maxContentLength: MAX_RESPONSE_BYTES,
     // Resolve every HTTP status so scrapers can classify 429/4xx/5xx themselves
     // (see each scraper's status handling). Network errors still reject and are
-    // subject to the retry policy below; HTTP status codes are not auto-retried,
-    // which avoids turning a single 429 into a burst of blocked requests.
+    // subject to the retry policy below; HTTP status codes are not auto-retried
+    // here, which avoids turning a single 429 into a burst of blocked requests.
+    // Two scrapers repeat one request themselves: Glassdoor after a 429 that
+    // names a short wait, Naukri after a 500.
     validateStatus: () => true,
     ...(siteDomain !== undefined && {
       beforeRedirect: (redirect: { hostname?: string; host?: string }) => {
@@ -402,7 +404,7 @@ export function createSession(options: SessionOptions = {}): AxiosInstance {
       // Only retry transport-level failures. HTTP status codes (429/5xx) resolve
       // rather than throw (validateStatus above), so retrying them here would
       // both never fire and, if it did, amplify a block into repeated requests -
-      // scrapers classify those statuses and back off by returning instead.
+      // scrapers classify those statuses (two repeat one request, see above).
       retryCondition: (error) =>
         axiosRetry.isNetworkOrIdempotentRequestError(error) &&
         !NON_TRANSIENT_ERROR_CODES.has(error.code ?? ''),
