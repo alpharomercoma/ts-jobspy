@@ -17,7 +17,7 @@
     },
     "bayt": {
       "working": false,
-      "reason": "works from a residential IP (verified 2026-12-29); not yet seen working from a CI runner. Set working:true once the daily probe reports an improvement"
+      "reason": "unreliable: on 2026-12-29 it worked from a residential IP, then answered every search with a Cloudflare challenge a few hours later"
     },
     "naukri": {
       "working": false,

@@ -29,29 +29,33 @@ export type SiteName =
   | 'bdjobs';
 
 /**
- * Sites that currently work without proxies or a browser. Glassdoor and Bayt
- * need a Node.js built with OpenSSL 3.5 or newer (a current 22, 24 or 26).
+ * Sites that currently work without proxies or a browser. Glassdoor needs a
+ * Node.js built with OpenSSL 3.5 or newer (a current 22, 24 or 26).
  */
 export const WORKING_SITES: readonly SiteName[] = [
   'indeed',
   'linkedin',
   'glassdoor',
-  'bayt',
   'naukri',
   'bdjobs',
 ] as const;
 
 /**
- * What an omitted `sites` means. Narrower than WORKING_SITES: Bayt, Naukri and
+ * What an omitted `sites` means. Narrower than WORKING_SITES: Naukri and
  * BDJobs each cover one region, and Glassdoor does not run on every Node.js.
  */
 const DEFAULT_SITES: readonly SiteName[] = ['indeed', 'linkedin'];
 
 /**
- * Sites that only answer a real browser: set `browserUrl` to use them. Without
- * it they are still allowed, and the per-site result meta reports the block.
+ * Sites that may refuse a request. ZipRecruiter and Google only answer a real
+ * browser: set `browserUrl` to use them. Bayt answers some of the time and has
+ * no such option. All are allowed, and the per-site result meta reports a block.
  */
-export const UNDER_MAINTENANCE_SITES: readonly SiteName[] = ['ziprecruiter', 'google'] as const;
+export const UNDER_MAINTENANCE_SITES: readonly SiteName[] = [
+  'ziprecruiter',
+  'google',
+  'bayt',
+] as const;
 
 export type DedupeMode = 'none' | 'url' | 'content';
 

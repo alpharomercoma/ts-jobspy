@@ -5,7 +5,8 @@
  * before it looks at the request: Node's default handshake gets 403 whatever
  * headers are sent. Measured 2026-12-29, the edge accepts HTTP/2 with a
  * post-quantum key exchange and the cipher, signature and SETTINGS choices
- * current browsers make. All of that is reachable through node:tls and
+ * current browsers make (Bayt's began to challenge it again hours later;
+ * Glassdoor's did not). All of that is reachable through node:tls and
  * node:http2, so no native dependency is needed.
  *
  * axios has an HTTP/2 mode of its own, but it rejects proxies and never follows

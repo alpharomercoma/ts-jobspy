@@ -6,7 +6,7 @@ It began as a TypeScript port of [python-jobspy](https://github.com/speedyapply/
 
 ## Features
 
-- Scrapes **Indeed**, **LinkedIn**, **Glassdoor**, **Naukri**, **BDJobs** & **Bayt** concurrently, plus **ZipRecruiter** and **Google** through [a Chrome you start](#boards-that-need-a-browser) - see [Site status](#site-status)
+- Scrapes **Indeed**, **LinkedIn**, **Glassdoor**, **Naukri** & **BDJobs** concurrently, plus **ZipRecruiter** and **Google** through [a Chrome you start](#boards-that-need-a-browser) and **Bayt** when it lets a request through - see [Site status](#site-status)
 - **Honest results**: every scrape reports per-site status, counts, timing, and errors in `result.meta` - a blocked or failing site can never silently vanish
 - **Strict input validation**: invalid options throw a descriptive `InvalidInputError` instead of silently coercing to defaults
 - **Cross-site deduplication** (opt-in): by URL or by normalized title + company + location
@@ -190,11 +190,11 @@ Live status is verified daily by a [scheduled scrape-health workflow](.github/wo
 | Glassdoor | ✅ Working | Full descriptions; needs Node.js with OpenSSL 3.5+; the domain follows `country` |
 | Naukri | ✅ Working | India-focused; descriptions are the board's short search summary |
 | BDJobs | ✅ Working | Bangladesh-focused; full descriptions |
-| Bayt | ✅ Working | Middle East-focused; needs Node.js with OpenSSL 3.5+; no descriptions (its job pages demand a browser) |
+| Bayt | ⚠️ Unreliable | Middle East-focused; worked on the morning of 2026-12-29, then answered every search with a challenge (`error`, HTTP 403) that afternoon; needs Node.js with OpenSSL 3.5+; no descriptions (its job pages demand a browser) |
 | ZipRecruiter | 🌐 Needs `browserUrl` | US/CA only; descriptions are the board's short search summary; 6 of 6 test searches worked with a kept Chrome profile, only 3 of 6 with a new one each time (a challenge page is reported as `error`) |
 | Google | 🌐 Needs `browserUrl` | Full descriptions; Google often asks for a CAPTCHA first, which only you can answer (until then the result is an `error`). After one answer, 6 of 6 test searches worked with a kept Chrome profile over 8 minutes; how long that lasts is up to Google |
 
-Glassdoor, Naukri, BDJobs, Bayt and ZipRecruiter were last verified on 2026-12-29 from a residential IP; a datacenter IP may be treated differently. Any site can be requested at any time - the per-site `meta` entry will tell you exactly what happened (`error` with the reason, or `empty` only when the board genuinely answered with no matches).
+Glassdoor, Naukri, BDJobs and ZipRecruiter were last verified on 2026-12-29 from a residential IP; a datacenter IP may be treated differently. Any site can be requested at any time - the per-site `meta` entry will tell you exactly what happened (`error` with the reason, or `empty` only when the board genuinely answered with no matches).
 
 ### Boards that need a browser
 
@@ -217,6 +217,7 @@ await scrapeJobs({
 - Each scrape opens one tab per board, reads the results page and closes the tab. It never tries to pass a CAPTCHA or challenge: the site is reported as `error`, and you can answer it yourself in that window and run the search again.
 - Keep the same profile between runs and leave some time between searches (40 seconds in our test): new, empty profiles get challenged far more often.
 - Whoever can reach the debugging port controls that browser. Keep it on `127.0.0.1`, and do not sign in to anything in that profile.
+- The tab loads the board's page as it would for you, including whatever that page loads from other hosts. A page that ends up outside the board's own site is reported as `error` and not read.
 - The browser uses its own connection: `proxies`, `caCert` and `userAgent` do not apply to these two boards when `browserUrl` is set.
 
 ## Per-site option support
