@@ -170,11 +170,19 @@ export class Naukri implements Scraper {
 
       try {
         log.debug(`Sending request to ${this.baseUrl}`);
-        const response = await this.session.get<NaukriApiResponse>(this.baseUrl, {
+        const request = {
           params: filteredParams,
           timeout: 10000,
           signal: input.signal,
-        });
+        };
+        let response = await this.session.get<NaukriApiResponse>(this.baseUrl, request);
+        // Not a block: Naukri's own search backend timed out, which it does now
+        // and then on very broad terms. Asked again, it answers.
+        if (response.status === 500) {
+          log.warning('Naukri responded with HTTP 500; asking once more');
+          await randomDelay(1, 2, input.signal);
+          response = await this.session.get<NaukriApiResponse>(this.baseUrl, request);
+        }
 
         if (response.status < 200 || response.status >= 400) {
           const failure =

@@ -158,8 +158,9 @@ GraphQL API returns 100 jobs per request and dominates throughput.
 
 - **Rate limiting**: a 429 or block surfaces as `status: 'error'`/`'partial'` with a
   `RateLimitException` message in `meta.sites[].error` - it never silently looks like an
-  empty result. HTTP status codes are not auto-retried (only transport errors are), so a
-  block is reported rather than amplified into a burst.
+  empty result. Transport errors are retried; HTTP status codes are not, so a block is
+  reported rather than amplified into a burst. Two exceptions, one more request each: a
+  Glassdoor 429 that names a short wait, and a Naukri 500 (its own search timing out).
 - **Pacing**: LinkedIn requests - including per-job description fetches - are jittered.
   Use `siteConcurrency: 1` and modest `resultsWanted` to stay under rate limits; add
   `proxies` for large scrapes.
@@ -188,7 +189,7 @@ Live status is verified daily by a [scheduled scrape-health workflow](.github/wo
 | Indeed | ✅ Working | GraphQL API; fastest scraper (~30 jobs/sec), minimal rate limiting |
 | LinkedIn | ✅ Working | Guest API; rate limits around the 10th page - use proxies for large scrapes |
 | Glassdoor | ✅ Working | Full descriptions; needs Node.js with OpenSSL 3.5+; the domain follows `country` |
-| Naukri | ✅ Working | India-focused; descriptions are the board's short search summary |
+| Naukri | ✅ Working | India-focused; descriptions are the board's short search summary; very broad terms (`engineer`) sometimes time out on its side (HTTP 500), which is retried once |
 | BDJobs | ✅ Working | Bangladesh-focused; full descriptions |
 | Bayt | ⚠️ Unreliable | Middle East-focused; worked on the morning of 2026-12-29, then answered every search with a challenge (`error`, HTTP 403) that afternoon; needs Node.js with OpenSSL 3.5+; no descriptions (its job pages demand a browser) |
 | ZipRecruiter | 🌐 Needs `browserUrl` | US/CA only; descriptions are the board's short search summary; 6 of 6 test searches worked with a kept Chrome profile, only 3 of 6 with a new one each time (a challenge page is reported as `error`) |
