@@ -10,7 +10,13 @@ import { Indeed } from '../src/indeed';
 import type { ScraperInput } from '../src/model';
 import { resolveOptions } from '../src/options';
 import type { Job } from '../src/result';
-import { createSession, markdownConverter, plainConverter, sanitizeHtml } from '../src/util';
+import {
+  createSession,
+  loadHtml,
+  markdownConverter,
+  plainConverter,
+  sanitizeHtml,
+} from '../src/util';
 
 jest.mock('../src/util', () => {
   const actual = jest.requireActual('../src/util');
@@ -62,6 +68,13 @@ describe('html descriptions: executable markup is removed', () => {
       'Duties Build a b c'
     );
     expect(plainConverter('<p>Type<b>Script</b></p>')).toBe('TypeScript');
+  });
+
+  it('survives broken UTF-16 from a JSON escape and leaves emoji alone', () => {
+    const html = '<p>a \udc00\udc00 \ud83d\ude00</p>';
+    expect(plainConverter(html)).toBe('a \ufffd\ufffd \ud83d\ude00');
+    expect(sanitizeHtml(html)).toBe('<p>a \ufffd\ufffd \ud83d\ude00</p>');
+    expect(loadHtml(html)('p').text()).toBe('a \ufffd\ufffd \ud83d\ude00');
   });
 
   it('plain conversion never carries script or style content', () => {

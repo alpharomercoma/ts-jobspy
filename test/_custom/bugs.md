@@ -493,3 +493,17 @@ codex on the last two commits (agy's quota was used up again):
 - Kept: an error with a non-configurable field would keep it. No error of axios or the SOCKS client has one, and rebuilding errors would lose their class.
 - Kept: text without a scheme passes as a link field. It cannot run anything, and `www.acme.com` is a plausible value.
 - Kept: a no-match page whose markup changes is reported as `error` until the pattern is updated, which is the safe direction.
+
+### Release review of 3.1.0 (2026-12-29)
+
+codex reviewed the whole difference to 3.0.1. agy could not: its quota is used up until about 2027-01-04.
+
+- Fixed: a message from `browserUrl` that is not a JSON object threw inside the socket listener, which ends the caller's process. It now fails the search.
+- Fixed: the no-match pattern accepted any character in place of the quotes. It now takes the characters the live pages use, or straight quotes.
+- Kept: Chrome loads what the board's page asks for, from any host, before the scraper sees where the tab ended up. That is how the page loads for a person too, and blocking other hosts breaks the pages. README says so.
+- Kept: `userAgent` does not apply to Naukri. 3.0.1 listed Naukri as blocked, and it refuses any other identity.
+- Dependencies: the lockfile tested axios 1.20.0 while a new install gets 1.23.0. It now holds what users get, which also clears the axios, follow-redirects and ip-address advisories. The ones left (css-what, domutils, parse5) come from cheerio 1.2.0, its latest version, and were there in 3.0.1. Checked against this code: selectors are constants (css-what); `loadHtml` refuses deep nesting, and every `.find` starts from one element, while the slow domutils case needs thousands (40,000 at 200 levels: 10.5 s); two lone low surrogates in a description made parse5 throw, and on Glassdoor that lost the whole search, so every HTML parse now replaces them first.
+
+### Bayt stopped answering (2026-12-29, afternoon)
+
+The build that got 35 jobs in the morning received HTTP 403 with `cf-mitigated: challenge` on every search from 13:04 on (15 of 15). The axios version (1.20.0 or 1.23.0) and the browser version in the user agent (120 or 159) make no difference. A new Chrome profile on the same connection got the results page 3 of 3 times on its first search, and a challenge on a second search in the same profile. Glassdoor still answered over the same transport. Bayt left `WORKING_SITES` for this.

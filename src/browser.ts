@@ -59,11 +59,21 @@ export class BrowserTab {
     private readonly options: TabOptions
   ) {
     socket.addEventListener('message', ({ data }) => {
-      const message = JSON.parse(String(data)) as {
+      let message: {
         id?: number;
         result?: Record<string, unknown>;
         error?: { message: string };
-      };
+      } | null = null;
+      try {
+        message = JSON.parse(String(data));
+      } catch {
+        // Handled with null below. A throw in here would end the caller's process.
+      }
+      if (!message) {
+        this.failAll(new Error('browserUrl did not speak the DevTools protocol'));
+        socket.close();
+        return;
+      }
       const command = message.id === undefined ? undefined : this.pending.get(message.id);
       if (!command) return;
       this.pending.delete(message.id as number);

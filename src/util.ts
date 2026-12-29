@@ -737,6 +737,9 @@ function pathologicalHtmlText(html: string, mode: 'text' | 'html'): string | nul
   return stripTags(html, mode);
 }
 
+/** JSON can carry lone surrogates, and parse5 7 throws on two low ones in a row (GHSA-wp8c-jm64-5g84). */
+const wellFormed = (html: string) => html.replace(/\p{Surrogate}/gu, '\ufffd');
+
 /**
  * Parse a full page from a board with cheerio, refusing markup that is too deep
  * or too long to hand to a tree parser (parse5 is quadratic in nesting depth,
@@ -755,7 +758,7 @@ export function loadHtml(html: string): cheerio.CheerioAPI {
       `page markup is nested too deep to parse safely (over ${MAX_HTML_DEPTH} levels): a bot wall or a hostile page, not a results page`
     );
   }
-  return cheerio.load(html);
+  return cheerio.load(wellFormed(html));
 }
 
 export function markdownConverter(html: string | null): string | null {
@@ -770,7 +773,7 @@ export function plainConverter(html: string | null): string | null {
   if (!html) return null;
   const fallback = pathologicalHtmlText(html, 'text');
   if (fallback !== null) return fallback;
-  const $ = cheerio.load(html);
+  const $ = cheerio.load(wellFormed(html));
   $('script, style, noscript, iframe, object, embed').remove();
   $('br, p, div, li, h1, h2, h3, h4, h5, h6, tr, td, th, dt, dd').after(' ');
   const text = $.text();
@@ -913,7 +916,7 @@ export function currencyFromSymbol(text: string): string | null {
 export function removeAttributes(html: string): string {
   const fallback = pathologicalHtmlText(html, 'html');
   if (fallback !== null) return fallback;
-  const $ = cheerio.load(html);
+  const $ = cheerio.load(wellFormed(html));
   $('*').each((_, el) => {
     const element = $(el);
     const attrs = element.attr();
@@ -952,7 +955,7 @@ const URL_ATTRIBUTES = new Set([
 export function sanitizeHtml(html: string): string {
   const fallback = pathologicalHtmlText(html, 'html');
   if (fallback !== null) return fallback;
-  const $ = cheerio.load(html, null, false);
+  const $ = cheerio.load(wellFormed(html), null, false);
   $(UNSAFE_ELEMENTS).remove();
   $('*').each((_, el) => {
     const element = $(el);

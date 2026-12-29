@@ -14,7 +14,7 @@ import { readJobCards } from '../src/ziprecruiter/util';
 type Command = { id: number; method: string; params: Record<string, unknown>; sessionId?: string };
 
 /** A DevTools endpoint whose page walks through `states`, one per look. */
-function fakeBrowser(states: unknown[]) {
+function fakeBrowser(states: unknown[], noise?: string) {
   const sent: Command[] = [];
   let closed = false;
   class FakeSocket extends EventTarget {
@@ -34,11 +34,8 @@ function fakeBrowser(states: unknown[]) {
         }),
       };
       const result = answers[command.method]?.() ?? {};
-      setTimeout(() => {
-        this.dispatchEvent(
-          new MessageEvent('message', { data: JSON.stringify({ id: command.id, result }) })
-        );
-      }, 0);
+      const data = noise ?? JSON.stringify({ id: command.id, result });
+      setTimeout(() => this.dispatchEvent(new MessageEvent('message', { data })), 0);
     }
     close() {
       closed = true;
@@ -125,6 +122,13 @@ describe('BrowserTab', () => {
     browser = fakeBrowser([1]);
     await expect(openTab(3000, AbortSignal.abort())).rejects.toMatchObject({ name: 'AbortError' });
     expect(browser.methods()).toEqual([]);
+  });
+
+  // Node turns a throw inside a socket listener into an uncaught exception.
+  it.each(['not json', 'null'])('fails the scrape, not the process, on %j', async (noise) => {
+    browser = fakeBrowser([], noise);
+    await expect(openTab()).rejects.toThrow(/did not speak the DevTools protocol/);
+    expect(browser.closed()).toBe(true);
   });
 
   it('says which runtime is needed when there is no WebSocket', async () => {
@@ -244,10 +248,10 @@ describe('Google through browserUrl', () => {
   it('reports a page without cards as an error, unless Google says nothing matched', async () => {
     scriptedTab([google('<p>something else</p>')]);
     await expect(new Google({}).scrape(input())).rejects.toThrow(/no job cards/);
-    const other =
-      '<div>It looks like there aren\u2019t any \u2018Images\u2019 matches on this topic</div>';
-    scriptedTab([google(other)]);
-    await expect(new Google({}).scrape(input())).rejects.toThrow(/no job cards/);
+    for (const other of ['aren\u2019t any \u2018Images\u2019', 'arenXt any XJobsX']) {
+      scriptedTab([google(`<div>It looks like there ${other} matches on this topic</div>`)]);
+      await expect(new Google({}).scrape(input())).rejects.toThrow(/no job cards/);
+    }
     // Both wordings came from live pages for the same search (2026-12-29).
     for (const amount of ['any', 'many']) {
       const none = `<div>It looks like there aren\u2019t ${amount} \u2018Jobs\u2019 matches on this topic</div>`;
