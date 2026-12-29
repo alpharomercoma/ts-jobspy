@@ -176,8 +176,8 @@ export class Naukri implements Scraper {
           signal: input.signal,
         };
         let response = await this.session.get<NaukriApiResponse>(this.baseUrl, request);
-        // Not a block: Naukri's own search backend timed out, which it does now
-        // and then on very broad terms. Asked again, it answers.
+        // Not how Naukri refuses a client (that is 406). The ones seen were its own
+        // search backend timing out on very broad terms; a second try usually works.
         if (response.status === 500) {
           log.warning('Naukri responded with HTTP 500; asking once more');
           await randomDelay(1, 2, input.signal);

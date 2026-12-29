@@ -516,5 +516,5 @@ The build that got 35 jobs in the morning received HTTP 403 with `cf-mitigated: 
 Right after the 3.1.0 release 2 of 6 searches answered HTTP 500. The body names the cause: `I/O error on POST request for ".../naukri-jobsearch-services/v1/search/doSearch": Read timed out`. Naukri's own search backend gives up after about 3 s. All 3 failures seen (of 26 searches) were the term `engineer`, whose good answers take 1.6 to 3.1 s against about 1 s for narrow terms; asked again a second later it answered.
 
 - Fixed: a 500 is asked once more, after 1 to 2 s, for the same page. A second 500 is reported as before. Every other status is still asked once.
-- Bound: at most 4 requests for one page. Each of the two tries can reconnect once after a lost connection; a second reconnect would not fit in the request's 10 s timeout, which axios-retry counts the waiting against. Measured with a local stand-in.
+- Bound: at most 4 tries for one page, not counting redirects within naukri.com. Each of the two requests can reconnect once after a lost connection; a second reconnect would not fit in the request's 10 s timeout, which axios-retry counts the waiting against. Checked in test/naukri-retry.test.ts and with a local stand-in.
 - Corrected: README said that no HTTP status is ever retried. Glassdoor already repeated a 429 that names a short wait.

@@ -158,9 +158,10 @@ GraphQL API returns 100 jobs per request and dominates throughput.
 
 - **Rate limiting**: a 429 or block surfaces as `status: 'error'`/`'partial'` with a
   `RateLimitException` message in `meta.sites[].error` - it never silently looks like an
-  empty result. Transport errors are retried; HTTP status codes are not, so a block is
-  reported rather than amplified into a burst. Two exceptions, one more request each: a
-  Glassdoor 429 that names a short wait, and a Naukri 500 (its own search timing out).
+  empty result. Most boards retry a lost connection; HTTP status codes are not retried, so a
+  block is reported rather than amplified into a burst. Two exceptions, one more try each: a
+  Glassdoor description request answered with a 429 that names a short wait, and a Naukri
+  search answered with a 500 (often its own backend timing out).
 - **Pacing**: LinkedIn requests - including per-job description fetches - are jittered.
   Use `siteConcurrency: 1` and modest `resultsWanted` to stay under rate limits; add
   `proxies` for large scrapes.

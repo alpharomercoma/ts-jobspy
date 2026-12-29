@@ -404,7 +404,7 @@ export function createSession(options: SessionOptions = {}): AxiosInstance {
       // Only retry transport-level failures. HTTP status codes (429/5xx) resolve
       // rather than throw (validateStatus above), so retrying them here would
       // both never fire and, if it did, amplify a block into repeated requests -
-      // scrapers classify those statuses and back off by returning instead.
+      // scrapers classify those statuses (two repeat one request, see above).
       retryCondition: (error) =>
         axiosRetry.isNetworkOrIdempotentRequestError(error) &&
         !NON_TRANSIENT_ERROR_CODES.has(error.code ?? ''),
