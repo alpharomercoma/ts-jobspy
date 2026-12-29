@@ -134,6 +134,38 @@ describe('BrowserTab', () => {
     }
   );
 
+  it.each(['{"id":1}', '{"id":1,"result":{"targetId":false}}'])(
+    'refuses an answer without a tab id: %s',
+    async (noise) => {
+      browser = fakeBrowser([], noise);
+      await expect(openTab()).rejects.toThrow(/answered Target\.createTarget without an id/);
+      expect(browser.closed()).toBe(true);
+    }
+  );
+
+  it.each(['close', 'error'])('fails at once on %s, connecting or connected', async (event) => {
+    browser = fakeBrowser([1, null]);
+    const sockets: EventTarget[] = [];
+    const Fake = globalThis.WebSocket;
+    Object.assign(globalThis, {
+      WebSocket: class extends Fake {
+        constructor(url: string) {
+          super(url);
+          sockets.push(this);
+        }
+      },
+    });
+    const connecting = openTab(60_000);
+    while (sockets.length === 0) await new Promise((resolve) => setImmediate(resolve));
+    sockets[0].dispatchEvent(new Event(event));
+    await expect(connecting).rejects.toThrow(/could not connect/);
+
+    const tab = await openTab(60_000);
+    const loading = tab.load('https://site.test/', () => true);
+    sockets[1].dispatchEvent(new Event(event));
+    await expect(loading).rejects.toThrow(/closed the connection/);
+  });
+
   it('says which runtime is needed when there is no WebSocket', async () => {
     browser = fakeBrowser([]);
     Object.assign(globalThis, { WebSocket: undefined });

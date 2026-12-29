@@ -82,33 +82,36 @@ export class BrowserTab {
     signal.throwIfAborted();
     const socket = new WebSocket(address);
     await new Promise<void>((resolve, reject) => {
+      // Aborted at the first outcome, which removes every listener below. The
+      // timeout covers connecting only; the scrape may take longer.
+      const settled = new AbortController();
+      const once = { once: true, signal: settled.signal };
       const fail = () => {
+        settled.abort();
         socket.close();
         reject(new Error('could not connect to the browser at browserUrl'));
       };
-      socket.addEventListener('error', fail, { once: true });
-      signal.addEventListener('abort', fail, { once: true });
+      socket.addEventListener('error', fail, once);
+      socket.addEventListener('close', fail, once);
+      signal.addEventListener('abort', fail, once);
       socket.addEventListener(
         'open',
         () => {
-          // The timeout covers connecting only; the scrape may take longer.
-          signal.removeEventListener('abort', fail);
+          settled.abort();
           resolve();
         },
-        { once: true }
+        once
       );
     });
     const tab = new BrowserTab(socket, options);
     try {
-      tab.targetId = (await tab.send('Target.createTarget', { url: 'about:blank' }))
-        .targetId as string;
+      tab.targetId = await tab.sendForId('Target.createTarget', 'targetId', { url: 'about:blank' });
       // Not before: a creation given up halfway leaves a tab nobody can close.
       options.signal?.addEventListener('abort', tab.onAbort, { once: true });
-      const attached = await tab.send('Target.attachToTarget', {
+      tab.sessionId = await tab.sendForId('Target.attachToTarget', 'sessionId', {
         targetId: tab.targetId,
         flatten: true,
       });
-      tab.sessionId = attached.sessionId as string;
       return tab;
     } catch (e) {
       tab.close();
@@ -209,6 +212,17 @@ export class BrowserTab {
   private async evaluate(expression: string): Promise<unknown> {
     const { result } = await this.send('Runtime.evaluate', { expression, returnByValue: true });
     return (result as { value?: unknown } | undefined)?.value ?? null;
+  }
+
+  /** Send a command whose answer must carry an id. */
+  private async sendForId(
+    method: string,
+    field: 'targetId' | 'sessionId',
+    params: Record<string, unknown>
+  ): Promise<string> {
+    const id = (await this.send(method, params))[field];
+    if (typeof id !== 'string') throw new Error(`the browser answered ${method} without an id`);
+    return id;
   }
 
   private async send(
