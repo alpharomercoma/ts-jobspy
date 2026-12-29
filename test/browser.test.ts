@@ -244,6 +244,10 @@ describe('Google through browserUrl', () => {
   it('reports a page without cards as an error, unless Google says nothing matched', async () => {
     scriptedTab([google('<p>something else</p>')]);
     await expect(new Google({}).scrape(input())).rejects.toThrow(/no job cards/);
+    const other =
+      '<div>It looks like there aren\u2019t any \u2018Images\u2019 matches on this topic</div>';
+    scriptedTab([google(other)]);
+    await expect(new Google({}).scrape(input())).rejects.toThrow(/no job cards/);
     // Both wordings came from live pages for the same search (2026-12-29).
     for (const amount of ['any', 'many']) {
       const none = `<div>It looks like there aren\u2019t ${amount} \u2018Jobs\u2019 matches on this topic</div>`;

@@ -486,3 +486,10 @@ The owner answered the CAPTCHA once; three rounds of three searches followed in 
 
 - Fixed: a search without matches waited 30 s and was reported as `error`. The phrase the scraper looked for was a guess that no real page contains. Google writes "It looks like there aren't any 'Jobs' matches on this topic" or, for the same search minutes later, "aren't many"; both now mean `empty` when the page has no cards.
 - Checked: jobs without a date or pay really show none on their card. "About 0 results" is no sign of an empty search: pages full of jobs contain it too.
+
+codex on the last two commits (agy's quota was used up again):
+
+- Fixed: the no-match pattern accepted any word in place of 'Jobs'.
+- Kept: an error with a non-configurable field would keep it. No error of axios or the SOCKS client has one, and rebuilding errors would lose their class.
+- Kept: text without a scheme passes as a link field. It cannot run anything, and `www.acme.com` is a plausible value.
+- Kept: a no-match page whose markup changes is reported as `error` until the pattern is updated, which is the safe direction.

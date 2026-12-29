@@ -176,7 +176,7 @@ export class Google implements Scraper {
     // Google words it as "any" or "many". Only asked when the parsed page has no
     // cards. Not "About 0 results": pages full of jobs say that too.
     const isEmpty = (page: PageState) =>
-      />It looks like there aren.t m?any .{1,20} matches on this topic</.test(page.html);
+      />It looks like there aren.t m?any .Jobs. matches on this topic</.test(page.html);
 
     const tab = await BrowserTab.open(browserUrl, {
       siteDomain: SITE_DOMAIN,
