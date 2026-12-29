@@ -445,7 +445,7 @@ Live results below are from a residential IP through the built package. Entries 
 | BDJobs | site moved to an app with a JSON API | ported to the API | 60 of 60 jobs with descriptions in 6.0 s |
 | Naukri | request identity refused | the identity of its own app | 25 jobs in 10.6 s |
 | ZipRecruiter | JavaScript challenge | the caller's Chrome (`browserUrl`) | 60 jobs over 4 pages in 60 s; 3 of 6 searches worked with a new, empty Chrome profile each time (the others got a challenge page); 6 of 6 (170 jobs) with one kept profile and 40 s between searches. Profile and pacing changed together, so which of the two matters is not known |
-| Google | only answers a browser, and asked for a CAPTCHA | the caller's Chrome (`browserUrl`) | **not verified live**: 10 of 10 cards read from a recorded page in a real Chrome |
+| Google | only answers a browser, and asked for a CAPTCHA | the caller's Chrome (`browserUrl`) | works once a person has answered the CAPTCHA in that Chrome: 6 of 6 searches with a kept profile in 8 minutes (10 of 10 jobs in 0.8 s, 25 of 25 in 3.4 s, all with descriptions), no second CAPTCHA |
 
 - Bugs found on the way: plain-text descriptions glued words of neighbouring blocks together (all boards); Google's "23 hours ago" was read as 23 days; statewide Glassdoor jobs were reported as remote; Naukri ignored the `remote` and `days` parameters the scraper sent.
 - Open: whether the four plain-request boards answer a CI runner's datacenter IP. `scripts/scrape-health.expected.json` keeps them `working: false` until the daily probe reports an improvement.
@@ -479,3 +479,10 @@ Both found the same first two defects independently.
 - Kept: `SITE_DOMAIN` accepts any country code after `google.`. Only Google itself can put a link or redirect there, and a fixed list would refuse real users when it goes stale.
 
 Seen once, cause unknown: on 2026-12-29 one Glassdoor search inside a six-board call returned `error`; the probe did not keep the message. The next 8 searches, 6 of them the identical call, were all `ok`. LinkedIn answered HTTP 429 in 1 of the 6 repeats.
+
+### Google live run (2026-12-29)
+
+The owner answered the CAPTCHA once; three rounds of three searches followed in the same kept profile.
+
+- Fixed: a search without matches waited 30 s and was reported as `error`. The phrase the scraper looked for was a guess that no real page contains. Google writes "It looks like there aren't any 'Jobs' matches on this topic" or, for the same search minutes later, "aren't many"; both now mean `empty` when the page has no cards.
+- Checked: jobs without a date or pay really show none on their card. "About 0 results" is no sign of an empty search: pages full of jobs contain it too.

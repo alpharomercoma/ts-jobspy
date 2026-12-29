@@ -6,7 +6,7 @@ It began as a TypeScript port of [python-jobspy](https://github.com/speedyapply/
 
 ## Features
 
-- Scrapes **Indeed**, **LinkedIn**, **Glassdoor**, **Naukri**, **BDJobs** & **Bayt** concurrently, plus **ZipRecruiter** and (experimental) **Google** through [a Chrome you start](#boards-that-need-a-browser) - see [Site status](#site-status)
+- Scrapes **Indeed**, **LinkedIn**, **Glassdoor**, **Naukri**, **BDJobs** & **Bayt** concurrently, plus **ZipRecruiter** and **Google** through [a Chrome you start](#boards-that-need-a-browser) - see [Site status](#site-status)
 - **Honest results**: every scrape reports per-site status, counts, timing, and errors in `result.meta` - a blocked or failing site can never silently vanish
 - **Strict input validation**: invalid options throw a descriptive `InvalidInputError` instead of silently coercing to defaults
 - **Cross-site deduplication** (opt-in): by URL or by normalized title + company + location
@@ -192,7 +192,7 @@ Live status is verified daily by a [scheduled scrape-health workflow](.github/wo
 | BDJobs | ✅ Working | Bangladesh-focused; full descriptions |
 | Bayt | ✅ Working | Middle East-focused; needs Node.js with OpenSSL 3.5+; no descriptions (its job pages demand a browser) |
 | ZipRecruiter | 🌐 Needs `browserUrl` | US/CA only; descriptions are the board's short search summary; 6 of 6 test searches worked with a kept Chrome profile, only 3 of 6 with a new one each time (a challenge page is reported as `error`) |
-| Google | 🧪 Needs `browserUrl`, experimental | Full descriptions; Google often asks for a CAPTCHA first, which only you can answer. Tested against a recorded results page, not yet end to end against the live site |
+| Google | 🌐 Needs `browserUrl` | Full descriptions; Google often asks for a CAPTCHA first, which only you can answer (until then the result is an `error`). After one answer, 6 of 6 test searches worked with a kept Chrome profile over 8 minutes; how long that lasts is up to Google |
 
 Glassdoor, Naukri, BDJobs, Bayt and ZipRecruiter were last verified on 2026-12-29 from a residential IP; a datacenter IP may be treated differently. Any site can be requested at any time - the per-site `meta` entry will tell you exactly what happened (`error` with the reason, or `empty` only when the board genuinely answered with no matches).
 

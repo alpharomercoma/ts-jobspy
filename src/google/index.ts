@@ -173,7 +173,10 @@ export class Google implements Scraper {
     const url = `${this.url}?${new URLSearchParams({ q: this.buildQuery(), udm: '8', hl: 'en' })}`;
     const isWall = (page: PageState) =>
       /\/sorry\//.test(page.url) || /^https:\/\/consent\./.test(page.url);
-    const isEmpty = (page: PageState) => /did not match any/i.test(page.html);
+    // Google words it as "any" or "many". Only asked when the parsed page has no
+    // cards. Not "About 0 results": pages full of jobs say that too.
+    const isEmpty = (page: PageState) =>
+      />It looks like there aren.t m?any .{1,20} matches on this topic</.test(page.html);
 
     const tab = await BrowserTab.open(browserUrl, {
       siteDomain: SITE_DOMAIN,
