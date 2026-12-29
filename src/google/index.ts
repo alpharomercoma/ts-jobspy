@@ -22,13 +22,19 @@ import {
   extractJobType,
   createLogger,
   markdownConverter,
+  parseRelativeDate,
   plainConverter,
 } from '../util';
+import { BrowserTab, type PageState } from '../browser';
 import { GoogleJobsException, RateLimitException } from '../exception';
-import { ASYNC_PARAM, HEADERS_INITIAL, HEADERS_JOBS, WALL_MARKERS } from './constant';
-import { findJobInfo, findJobInfoInitialPage } from './util';
+import { ASYNC_PARAM, HEADERS_INITIAL, HEADERS_JOBS, SITE_DOMAIN, WALL_MARKERS } from './constant';
+import { findJobInfo, findJobInfoInitialPage, parseCard, splitCards } from './util';
 
 const log = createLogger('Google');
+
+/** How long a page may take to show its cards, and to add more after a scroll. */
+const PAGE_MS = 30_000;
+const SCROLL_MS = 6_000;
 
 export class Google implements Scraper {
   site = Site.GOOGLE;
@@ -63,10 +69,10 @@ export class Google implements Scraper {
     this.seenUrls.clear();
     this.parseErrors = [];
 
+    if (input.browserUrl) return this.scrapeWithBrowser(input.browserUrl);
+
     this.session = createSession({
-      // Google answers from locale domains (google.com.ph, google.co.uk) and the
-      // consent host; a look-alike such as google.com.evil.example does not match.
-      siteDomain: /(^|\.)google\.[a-z]{2,3}(\.[a-z]{2})?$/,
+      siteDomain: SITE_DOMAIN,
       proxies: this.proxies,
       caCert: this.caCert,
       userAgent: this.userAgent,
@@ -157,32 +163,109 @@ export class Google implements Scraper {
   }
 
   /**
+   * Read the results page in the caller's Chrome. The page adds ten cards per
+   * scroll, so scroll until there are enough or nothing more appears.
+   */
+  private async scrapeWithBrowser(browserUrl: string): Promise<JobResponse> {
+    const { offset = 0, resultsWanted = 15, signal } = this.scraperInput as ScraperInput;
+    const wanted = offset + resultsWanted;
+    // hl fixes the language of the labels the parser looks for.
+    const url = `${this.url}?${new URLSearchParams({ q: this.buildQuery(), udm: '8', hl: 'en' })}`;
+    const isWall = (page: PageState) =>
+      /\/sorry\//.test(page.url) || /^https:\/\/consent\./.test(page.url);
+    // Google words it as "any" or "many". Only asked when the parsed page has no
+    // cards. Not "About 0 results": pages full of jobs say that too.
+    const isEmpty = (page: PageState) =>
+      />It looks like there aren[\u2019']t m?any [\u2018']Jobs[\u2019'] matches on this topic</.test(
+        page.html
+      );
+
+    const tab = await BrowserTab.open(browserUrl, {
+      siteDomain: SITE_DOMAIN,
+      timeoutMs: PAGE_MS,
+      signal,
+    });
+    const jobs: JobPost[] = [];
+    const errors: string[] = [];
+    let seen = 0;
+    const isReady = (page: PageState) =>
+      isWall(page) || splitCards(page.html).length > seen || (seen === 0 && isEmpty(page));
+    /** Take the cards added since the last look; false when there are none. */
+    const collect = (page: PageState): boolean => {
+      if (isWall(page)) {
+        throw new GoogleJobsException(
+          'Google asked for a CAPTCHA or consent instead of showing results: open google.com in the browser at browserUrl, answer it yourself, then run the search again'
+        );
+      }
+      const added = splitCards(page.html).slice(seen);
+      for (const card of added) {
+        seen += 1;
+        try {
+          const job = parseCard(card, (html) => this.formatDescription(html));
+          if (this.seenUrls.has(job.id as string)) continue;
+          this.seenUrls.add(job.id as string);
+          jobs.push(job);
+        } catch (e) {
+          errors.push(`card ${seen}: ${e instanceof Error ? e.message : String(e)}`);
+        }
+      }
+      return added.length > 0;
+    };
+
+    try {
+      const page = await tab.load(url, isReady);
+      if (!collect(page) && !isEmpty(page)) {
+        throw new GoogleJobsException('Google showed a page with no job cards on it');
+      }
+      try {
+        while (seen > 0 && jobs.length < wanted) {
+          if (!collect(await tab.scroll(isReady, SCROLL_MS))) break;
+        }
+      } catch (e) {
+        errors.push(`after ${seen} cards: ${e instanceof Error ? e.message : String(e)}`);
+      }
+    } finally {
+      tab.close();
+    }
+
+    if (jobs.length === 0 && errors.length > 0) throw new GoogleJobsException(errors.join('; '));
+    return {
+      jobs: jobs.slice(offset, wanted),
+      ...(errors.length > 0 && { errors }),
+      unsupportedOptions: this.unsupportedOptions(),
+    };
+  }
+
+  private formatDescription(html: string): string {
+    const format = this.scraperInput?.descriptionFormat;
+    if (format === DescriptionFormat.MARKDOWN) return markdownConverter(html) ?? html;
+    if (format === DescriptionFormat.PLAIN) return plainConverter(html) ?? html;
+    return html;
+  }
+
+  /**
    * Options this scraper STRUCTURALLY cannot honor. The orchestrator intersects
    * this list with the options the caller actually supplied, so it is declared
    * unconditionally rather than gated on what is set.
    *
    * `distance` and `easyApply` are always dropped: the assembled query has no
-   * place for them. jobType, isRemote and hoursOld are normally appended to the
+   * place for them. location, jobType, isRemote and hoursOld normally go into the
    * query (hoursOld only coarsely, via natural-language buckets) - but when the
    * caller supplies a verbatim `googleSearchTerm` override, the whole query is
-   * replaced and those appended filters are lost too, so they become unsupported
+   * replaced and those filters are lost too, so they become unsupported
    * in that mode.
    */
   private unsupportedOptions(): string[] {
     const dropped = ['distance', 'easyApply'];
     if (this.scraperInput?.googleSearchTerm) {
-      dropped.push('jobType', 'isRemote', 'hoursOld');
+      dropped.push('location', 'jobType', 'isRemote', 'hoursOld');
     }
     return dropped;
   }
 
-  private async getInitialCursorAndJobs(): Promise<{
-    forwardCursor: string | null;
-    jobs: JobPost[];
-  }> {
-    if (!this.session || !this.scraperInput) {
-      return { forwardCursor: null, jobs: [] };
-    }
+  private buildQuery(): string {
+    if (!this.scraperInput) return '';
+    if (this.scraperInput.googleSearchTerm) return this.scraperInput.googleSearchTerm;
 
     let query = `${this.scraperInput.searchTerm ?? ''} jobs`;
 
@@ -222,13 +305,20 @@ export class Google implements Scraper {
       query += ' remote';
     }
 
-    if (this.scraperInput.googleSearchTerm) {
-      query = this.scraperInput.googleSearchTerm;
+    return query;
+  }
+
+  private async getInitialCursorAndJobs(): Promise<{
+    forwardCursor: string | null;
+    jobs: JobPost[];
+  }> {
+    if (!this.session || !this.scraperInput) {
+      return { forwardCursor: null, jobs: [] };
     }
 
     const response = await this.session.get(this.url, {
       headers: this.requestHeaders(HEADERS_INITIAL),
-      params: { q: query, udm: '8' },
+      params: { q: this.buildQuery(), udm: '8' },
       signal: this.scraperInput.signal,
     });
 
@@ -247,7 +337,7 @@ export class Google implements Scraper {
     // clean empty result (it would otherwise parse to zero jobs and no cursor).
     if (WALL_MARKERS.test(htmlData)) {
       throw new GoogleJobsException(
-        'Google served its JavaScript-required interstitial instead of results: non-browser clients are blocked (a block, not an empty result)'
+        'Google served its JavaScript-required interstitial instead of results: non-browser clients are blocked (a block, not an empty result). Set browserUrl to read it through your own Chrome'
       );
     }
     const matchFc = htmlData.match(patternFc);
@@ -394,17 +484,8 @@ export class Google implements Scraper {
       city = locationStr;
     }
 
-    let datePosted: Date | null = null;
-    const daysAgoStr = jobInfo[12] as string | number | undefined;
-
-    if (typeof daysAgoStr === 'string') {
-      const match = daysAgoStr.match(/\d+/);
-      if (match) {
-        const daysAgo = parseInt(match[0], 10);
-        datePosted = new Date();
-        datePosted.setDate(datePosted.getDate() - daysAgo);
-      }
-    }
+    const age = jobInfo[12] as unknown;
+    const datePosted = typeof age === 'string' ? parseRelativeDate(age) : null;
 
     let description = jobInfo[19] as string | undefined;
     if (description) {

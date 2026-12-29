@@ -28,21 +28,33 @@ export type SiteName =
   | 'naukri'
   | 'bdjobs';
 
-/** Sites that currently work without proxies or a browser. */
-export const WORKING_SITES: readonly SiteName[] = ['indeed', 'linkedin'] as const;
+/**
+ * Sites that currently work without proxies or a browser. Glassdoor needs a
+ * Node.js built with OpenSSL 3.5 or newer (a current 22, 24 or 26).
+ */
+export const WORKING_SITES: readonly SiteName[] = [
+  'indeed',
+  'linkedin',
+  'glassdoor',
+  'naukri',
+  'bdjobs',
+] as const;
 
 /**
- * Sites that exist in the codebase but are blocked or broken upstream.
- * Requesting one is allowed (it may work with proxies or from certain IPs),
- * but the per-site result meta will tell you exactly what happened.
+ * What an omitted `sites` means. Narrower than WORKING_SITES: Naukri and
+ * BDJobs each cover one region, and Glassdoor does not run on every Node.js.
+ */
+const DEFAULT_SITES: readonly SiteName[] = ['indeed', 'linkedin'];
+
+/**
+ * Sites that may refuse a request. ZipRecruiter and Google only answer a real
+ * browser: set `browserUrl` to use them. Bayt answers some of the time and has
+ * no such option. All are allowed, and the per-site result meta reports a block.
  */
 export const UNDER_MAINTENANCE_SITES: readonly SiteName[] = [
   'ziprecruiter',
-  'glassdoor',
   'google',
   'bayt',
-  'naukri',
-  'bdjobs',
 ] as const;
 
 export type DedupeMode = 'none' | 'url' | 'content';
@@ -158,7 +170,7 @@ export interface GoogleOptions {
 }
 
 export interface ScrapeOptions {
-  /** Sites to scrape. Defaults to the currently working sites. */
+  /** Sites to scrape. Defaults to Indeed and LinkedIn. */
   sites?: SiteName | SiteName[];
   searchTerm?: string;
   location?: string;
@@ -202,11 +214,18 @@ export interface ScrapeOptions {
   /** Path to a PEM CA-certificate file, trusted for all requests (e.g. behind a TLS-inspecting proxy). */
   caCert?: string;
   /**
-   * Custom User-Agent for requests. Applies to LinkedIn and the HTML scrapers;
-   * NOT to Indeed, whose GraphQL API requires its fixed app user-agent (a
-   * custom one returns HTTP 403).
+   * Custom User-Agent for requests. NOT applied to Indeed and Naukri, whose APIs
+   * only answer their own app's user-agent (a custom one is refused).
    */
   userAgent?: string;
+  /**
+   * DevTools address (http, https, ws or wss) of a Chrome you started, for the
+   * boards that only answer a real browser: Google and ZipRecruiter. The other
+   * boards ignore it. The scrape opens its own tab there and closes it again;
+   * `proxies`, `caCert` and `userAgent` do not apply to it. Whoever can reach
+   * this address controls that browser, so start it with a profile of its own.
+   */
+  browserUrl?: string;
   /**
    * 0 = errors only (default), 1 = +warnings, 2 = +info.
    * Note: the log level is process-global; concurrent scrapeJobs() calls with
@@ -239,6 +258,7 @@ export interface ResolvedOptions {
   proxies?: string[];
   caCert?: string;
   userAgent?: string;
+  browserUrl?: string;
   verbose: 0 | 1 | 2;
   linkedin: LinkedInOptions;
   google: GoogleOptions;
@@ -259,6 +279,7 @@ const MAX_USER_AGENT_LENGTH = 1024;
 const MAX_COMPANY_IDS = 100;
 const MAX_PROXIES = 1000;
 const MAX_PROXY_LENGTH = 2048;
+const MAX_BROWSER_URL_LENGTH = 2048;
 const PEM_CERTIFICATE = /-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g;
 const PROXY_PROTOCOLS: ReadonlySet<string> = new Set(['http:', 'https:', 'socks4:', 'socks5:']);
 
@@ -327,8 +348,22 @@ function assertUserAgent(value: unknown, name: string): string {
   return text;
 }
 
-/** Mirrors util's formatProxy: a bare host[:port] or user:pass@host[:port] is http. */
-function assertProxyUrl(proxy: string): void {
+/** The message leaves the address out: a hosted browser's carries an access token. */
+function assertBrowserUrl(value: unknown, name: string): string {
+  const text = assertBoundedString(value, name, MAX_BROWSER_URL_LENGTH);
+  if (!URL.canParse(text) || !/^(https?|wss?):$/.test(new URL(text).protocol)) {
+    throw new InvalidInputError(
+      `${name} must be an http, https, ws or wss URL, such as http://127.0.0.1:9222`
+    );
+  }
+  return text;
+}
+
+/**
+ * Mirrors util's formatProxy: a bare host[:port] or user:pass@host[:port] is http.
+ * Errors name the entry by position: its text can hold a password in any shape.
+ */
+function assertProxyUrl(proxy: string, index: number): void {
   const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(proxy) ? proxy : `http://${proxy}`;
   let url: URL | undefined;
   try {
@@ -338,7 +373,7 @@ function assertProxyUrl(proxy: string): void {
   }
   if (!url || !PROXY_PROTOCOLS.has(url.protocol) || url.hostname === '') {
     throw new InvalidInputError(
-      `proxies entry is not a usable proxy URL (http, https, socks4 or socks5 with a host): ${proxy}`
+      `proxies[${index}] is not a usable proxy URL (http, https, socks4 or socks5 with a host)`
     );
   }
   try {
@@ -346,7 +381,7 @@ function assertProxyUrl(proxy: string): void {
     decodeURIComponent(url.password);
   } catch {
     throw new InvalidInputError(
-      `proxies entry has credentials that are not valid percent-encoding: ${proxy}`
+      `proxies[${index}] has credentials that are not valid percent-encoding`
     );
   }
 }
@@ -422,6 +457,7 @@ const KNOWN_OPTION_KEYS: ReadonlySet<string> = new Set<keyof ScrapeOptions>([
   'proxies',
   'caCert',
   'userAgent',
+  'browserUrl',
   'verbose',
   'linkedin',
   'google',
@@ -472,7 +508,7 @@ export function resolveOptions(options: ScrapeOptions): ResolvedOptions {
     rejectNulls(options.google as Record<string, unknown>, 'google.');
   }
 
-  const raw = options.sites ?? [...WORKING_SITES];
+  const raw = options.sites ?? [...DEFAULT_SITES];
   const siteNames = Array.isArray(raw) ? raw : [raw];
   if (siteNames.length === 0) {
     throw new InvalidInputError(`sites must not be empty; valid sites: ${SITE_NAMES.join(', ')}`);
@@ -571,13 +607,13 @@ export function resolveOptions(options: ScrapeOptions): ResolvedOptions {
         `proxies must have at most ${MAX_PROXIES} entries, got ${proxies.length}`
       );
     }
-    for (const proxy of proxies) {
+    for (const [index, proxy] of proxies.entries()) {
       if (proxy.length > MAX_PROXY_LENGTH) {
         throw new InvalidInputError(
-          `proxies entry must be at most ${MAX_PROXY_LENGTH} characters, got ${proxy.length}`
+          `proxies[${index}] must be at most ${MAX_PROXY_LENGTH} characters, got ${proxy.length}`
         );
       }
-      assertProxyUrl(proxy);
+      assertProxyUrl(proxy, index);
     }
   }
 
@@ -638,6 +674,7 @@ export function resolveOptions(options: ScrapeOptions): ResolvedOptions {
     proxies,
     caCert: optional(options.caCert, 'caCert', assertCaCert),
     userAgent: optional(options.userAgent, 'userAgent', assertUserAgent),
+    browserUrl: optional(options.browserUrl, 'browserUrl', assertBrowserUrl),
     verbose,
     linkedin,
     google,

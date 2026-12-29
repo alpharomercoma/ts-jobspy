@@ -5,27 +5,27 @@
     "linkedin": { "working": true },
     "google": {
       "working": false,
-      "reason": "Google serves a JS-required interstitial to non-browser clients (re-verified 2026-09-16); the scraper detects the wall and reports error; protocol itself unchanged in real browsers"
+      "reason": "only answers a real browser: needs browserUrl, which this probe does not set"
     },
     "glassdoor": {
       "working": false,
-      "reason": "TLS fingerprinting blocks datacenter/non-browser clients; may work with residential proxies"
+      "reason": "works from a residential IP (verified 2026-12-29); not yet seen working from a CI runner. Set working:true once the daily probe reports an improvement"
     },
     "ziprecruiter": {
       "working": false,
-      "reason": "TLS fingerprinting blocks datacenter/non-browser clients; US/CA only"
+      "reason": "only answers a real browser: needs browserUrl, which this probe does not set; US/CA only"
     },
     "bayt": {
       "working": false,
-      "reason": "TLS fingerprinting blocks datacenter/non-browser clients"
+      "reason": "unreliable: on 2026-12-29 it worked from a residential IP, then answered every search with a Cloudflare challenge a few hours later"
     },
     "naukri": {
       "working": false,
-      "reason": "India-focused; untested from CI, historically worked from residential IPs"
+      "reason": "works from a residential IP (verified 2026-12-29); not yet seen working from a CI runner. Set working:true once the daily probe reports an improvement"
     },
     "bdjobs": {
       "working": false,
-      "reason": "Site migrated to an Angular SPA at bdjobs.com/h/jobs backed by apiv1.bdjobs.com (observed 2026-09-16); the old search URL redirects there and the scraper reports error until ported"
+      "reason": "works from a residential IP (verified 2026-12-29); not yet seen working from a CI runner. Set working:true once the daily probe reports an improvement"
     }
   }
 }

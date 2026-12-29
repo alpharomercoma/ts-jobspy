@@ -59,8 +59,7 @@ describe('LinkedIn: compact salary cards ("$120K/yr - $150K/yr") keep their magn
 
 describe('Glassdoor: an unrecognized response shape is an error, not an empty page', () => {
   type FetchJobsPage = (
-    locationId: string,
-    locationType: string,
+    location: object | null,
     pageNum: number,
     cursor: string | null
   ) => Promise<{ jobs: JobPost[]; nextCursor: string | null; errors: string[] }>;
@@ -81,13 +80,13 @@ describe('Glassdoor: an unrecognized response shape is an error, not an empty pa
   }
 
   it('rejects with GlassdoorException when data.jobListings is missing (schema change)', async () => {
-    const fetchJobsPage = scraperWith([{ data: { searchResults: { items: [] } } }]);
-    await expect(fetchJobsPage('1', 'C', 1, null)).rejects.toThrow(GlassdoorException);
-    await expect(fetchJobsPage('1', 'C', 1, null)).rejects.toThrow(/shape|schema/i);
+    const fetchJobsPage = scraperWith({ data: { searchResults: { items: [] } } });
+    await expect(fetchJobsPage(null, 1, null)).rejects.toThrow(GlassdoorException);
+    await expect(fetchJobsPage(null, 1, null)).rejects.toThrow(/shape|schema/i);
   });
 
   it('still resolves an empty page when the path exists with zero listings', async () => {
-    const fetchJobsPage = scraperWith([{ data: { jobListings: { jobListings: [] } } }]);
-    await expect(fetchJobsPage('1', 'C', 1, null)).resolves.toMatchObject({ jobs: [] });
+    const fetchJobsPage = scraperWith({ data: { jobListings: { jobListings: [] } } });
+    await expect(fetchJobsPage(null, 1, null)).resolves.toMatchObject({ jobs: [] });
   });
 });

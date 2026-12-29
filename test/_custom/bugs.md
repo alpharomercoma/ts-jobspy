@@ -433,3 +433,80 @@ Rejected after verification:
 - agy 4 ("isAbortError ignores ECONNABORTED/ERR_DEADLINE"): a per-request timeout during enrichment is a per-job failure by design (recorded, `partial`), not a whole-scrape abort; and axios-retry's own `isNetworkError` already excludes `ECONNABORTED`, so nothing changed there.
 - agy 6 ("Indeed country TLDs"): Indeed is always `{code}.indeed.com` (see `Country` in src/model.ts), never `indeed.co.uk`.
 - agy 11 (`caCert` read per session): the file is small and read once per site session; documented rather than plumbed through eight scrapers.
+
+## Unblocking the other boards (2026-12-29)
+
+Live results below are from a residential IP through the built package. Entries above that call these boards blocked, moved or untested are history.
+
+| Board | Cause of the block | Fix | Live result |
+|-------|--------------------|-----|-------------|
+| Glassdoor | Cloudflare refuses Node's TLS handshake and HTTP/1.1 | HTTP/2 with a browser's TLS settings, new search endpoint, batched descriptions | 70 of 70 jobs with descriptions in 5.9 s |
+| Bayt | same | same transport, new card parser | 35 jobs in 7.2 s, no descriptions (job pages are a JavaScript challenge) |
+| BDJobs | site moved to an app with a JSON API | ported to the API | 60 of 60 jobs with descriptions in 6.0 s |
+| Naukri | request identity refused | the identity of its own app | 25 jobs in 10.6 s |
+| ZipRecruiter | JavaScript challenge | the caller's Chrome (`browserUrl`) | 60 jobs over 4 pages in 60 s; 3 of 6 searches worked with a new, empty Chrome profile each time (the others got a challenge page); 6 of 6 (170 jobs) with one kept profile and 40 s between searches. Profile and pacing changed together, so which of the two matters is not known |
+| Google | only answers a browser, and asked for a CAPTCHA | the caller's Chrome (`browserUrl`) | works once a person has answered the CAPTCHA in that Chrome: 6 of 6 searches with a kept profile in 8 minutes (10 of 10 jobs in 0.8 s, 25 of 25 in 3.4 s, all with descriptions), no second CAPTCHA |
+
+- Bugs found on the way: plain-text descriptions glued words of neighbouring blocks together (all boards); Google's "23 hours ago" was read as 23 days; statewide Glassdoor jobs were reported as remote; Naukri ignored the `remote` and `days` parameters the scraper sent.
+- Open: whether the four plain-request boards answer a CI runner's datacenter IP. `scripts/scrape-health.expected.json` keeps them `working: false` until the daily probe reports an improvement.
+
+### Review triage (codex, two rounds; agy, first round only: its quota ran out before the second)
+
+Round 1 findings on the transport and the four plain-request boards were all valid and are fixed with tests. Round 2 (codex, the whole change):
+
+- Fixed: a tab leaked when the scrape was cancelled while Chrome was creating it; an already-cancelled scrape still opened a connection; Google counted duplicate cards towards `resultsWanted`; a Naukri answer that counts jobs but lists none was `empty`; Google did not report `location` as dropped next to `google.searchTerm`; ZipRecruiter kept paging through repeated pages.
+- Kept: a SOCKS proxy that accepts a connection and then stalls holds its socket for up to 30 s after the scrape was cancelled. The bound is the `socks` library's own; it offers no way to cancel.
+- Rejected: `splitCards` drops a card at the very start of the markup. The input is a whole page, which starts with `<html>`.
+
+Found by our own checks: `splitCards` was quadratic (145 s on a 1 MB page of unclosed tags; now linear, with a test), and the connect timeout of `BrowserTab` stayed armed and cut every browser scrape at 30 s (now a test).
+
+Stress harness (27 transport abuse scenarios) against Indeed, LinkedIn, Glassdoor, Bayt, BDJobs and Naukri: always `error` for a broken answer, never `empty`, no hang, no unhandled rejection. Its test certificates expired on 2026-10-16 and must be renewed before the next run in `../ts-jobspy-stress`; `../ts-jobspy-unblock/stress` is a copy with new ones that also covers the four boards.
+
+### Automated security review of the commit (3 findings, all valid, all fixed with tests)
+
+- **Proxy credentials in thrown errors**: with `strict: true` the rejected errors were axios errors carrying their request config, and with it the proxy URL and password. Already so in 3.0.1 for http proxies; the new transport had extended it to SOCKS. `withoutRequestDetails` (src/index.ts) now keeps only name, message, stack, code and cause along the whole cause chain, and validation messages name a bad entry by position (`proxies[1]`) and never print it: a first fix masked only the part before an `@`, which still printed `host:port:user:pass` entries. `meta.sites[].error` never carried them (test/proxy-credentials.test.ts).
+- **Links off the board** (Bayt, ZipRecruiter): a planted `javascript:` or foreign link could become a `jobUrl`. `boardUrl` (src/util.ts) requires https on the board's own domain; Google and Naukri use it too.
+- **Google domain pattern** (second review): it accepted any `google.<2-3 letters>.<2 letters>`, such as `google.abc.de`. It now accepts only `google.com`, `google.cat`, `google.<cc>`, `google.co.<cc>` and `google.com.<cc>`.
+
+### Round 3: codex and agy on the two security commits
+
+Both found the same first two defects independently.
+
+- Fixed: with a SOCKS proxy, `strict: true` errors still held the password at `cause.options.proxy.password`, a non-enumerable field that `inspect` and JSON skip, so the first test passed over it. The error is now reduced to an allowlist of fields and the test looks at hidden ones.
+- Fixed: Google's non-browser parser and the fields `jobUrlDirect`, `companyUrl`, `companyUrlDirect`, `companyLogo` and `bannerPhotoUrl` of every board could carry a `javascript:` or `data:` link. `toJob` checks them all: a bad field becomes null, a job whose own link is bad is recorded as an error. A live sample from before the change (110 jobs, five boards; Glassdoor's search failed in that run) held only http and https links in these fields, and the same boards filled as many of them afterwards.
+- Fixed: `boardUrl` accepted a login or a port in the link; an empty Naukri `jdURL` gave the site root as the job link.
+- Fixed (test only): the pooling test now proves the two connections belong to two logins.
+- Kept: `SITE_DOMAIN` accepts any country code after `google.`. Only Google itself can put a link or redirect there, and a fixed list would refuse real users when it goes stale.
+
+Seen once, cause unknown: on 2026-12-29 one Glassdoor search inside a six-board call returned `error`; the probe did not keep the message. The next 8 searches, 6 of them the identical call, were all `ok`. LinkedIn answered HTTP 429 in 1 of the 6 repeats.
+
+### Google live run (2026-12-29)
+
+The owner answered the CAPTCHA once; three rounds of three searches followed in the same kept profile.
+
+- Fixed: a search without matches waited 30 s and was reported as `error`. The phrase the scraper looked for was a guess that no real page contains. Google writes "It looks like there aren't any 'Jobs' matches on this topic" or, for the same search minutes later, "aren't many"; both now mean `empty` when the page has no cards.
+- Checked: jobs without a date or pay really show none on their card. "About 0 results" is no sign of an empty search: pages full of jobs contain it too.
+
+codex on the last two commits (agy's quota was used up again):
+
+- Fixed: the no-match pattern accepted any word in place of 'Jobs'.
+- Kept: an error with a non-configurable field would keep it. No error of axios or the SOCKS client has one, and rebuilding errors would lose their class.
+- Kept: text without a scheme passes as a link field. It cannot run anything, and `www.acme.com` is a plausible value.
+- Kept: a no-match page whose markup changes is reported as `error` until the pattern is updated, which is the safe direction.
+
+### Release review of 3.1.0 (2026-12-29)
+
+codex reviewed the whole difference to 3.0.1. agy could not: its quota is used up until about 2027-01-04.
+
+- Fixed: a malformed message from `browserUrl` threw inside the socket listener, which ends the caller's process. It now fails the search. A first fix guarded only the parsing; codex broke it with an error message that is no text, so the whole listener is guarded now.
+- Fixed: an answer to the tab commands without a tab or session id counted as success, and a socket that closed while connecting was only noticed at the timeout. Both fail the search at once now.
+- Kept: a DevTools message with an unknown id is ignored. Events have none, and the answer to a command that timed out arrives late; neither is an error.
+- Kept: the listeners of a tab stay on its closed socket. They only reject commands that are still pending, and go with the socket.
+- Fixed: the no-match pattern accepted any character in place of the quotes. It now takes the characters the live pages use, or straight quotes.
+- Kept: Chrome loads what the board's page asks for, from any host, before the scraper sees where the tab ended up. That is how the page loads for a person too, and blocking other hosts breaks the pages. README says so.
+- Kept: `userAgent` does not apply to Naukri. 3.0.1 listed Naukri as blocked, and it refuses any other identity.
+- Dependencies: the lockfile tested axios 1.20.0 while a new install gets 1.23.0. It now holds what users get, which also clears the axios, follow-redirects and ip-address advisories. The ones left (css-what, domutils, parse5) come from cheerio 1.2.0, its latest version, and were there in 3.0.1. Checked against this code: selectors are constants (css-what); `loadHtml` refuses deep nesting, and every `.find` starts from one element, while the slow domutils case needs thousands (40,000 at 200 levels: 10.5 s); two lone low surrogates in a description made parse5 throw, and on Glassdoor that lost the whole search, so every HTML parse now replaces them first.
+
+### Bayt stopped answering (2026-12-29, afternoon)
+
+The build that got 35 jobs in the morning received HTTP 403 with `cf-mitigated: challenge` on every search from 13:04 on (15 of 15). The axios version (1.20.0 or 1.23.0) and the browser version in the user agent (120 or 159) make no difference. A new Chrome profile on the same connection got the results page 3 of 3 times on its first search, and a challenge on a second search in the same profile. Glassdoor still answered over the same transport. Bayt left `WORKING_SITES` for this.

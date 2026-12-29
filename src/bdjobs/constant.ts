@@ -2,23 +2,15 @@
  * BDJobs scraper constants
  */
 
-export const HEADERS: Record<string, string> = {
-  'User-Agent':
-    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
-  Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8',
-  'Accept-Language': 'en-US,en;q=0.5',
-  Connection: 'keep-alive',
-  Referer: 'https://jobs.bdjobs.com/',
-  'Cache-Control': 'max-age=0',
-};
+import { JobType } from '../model';
 
-export const SEARCH_PARAMS: Record<string, string> = {
-  hidJobSearch: 'jobsearch',
-};
+/** The open JSON API behind the site's own search page (bdjobs.com/h/jobs). */
+export const API_URL = 'https://api.bdjobs.com/jobs/api/v1';
 
-export const JOB_SELECTORS: string[] = [
-  'div.job-item',
-  'div.sout-jobs-wrapper',
-  'div.norm-jobs-wrapper',
-  'div.featured-wrap',
-];
+/** Job types the API can filter by, as it spells them. */
+export const JOB_NATURES: Partial<Record<JobType, string>> = {
+  [JobType.FULL_TIME]: 'FullTime',
+  [JobType.PART_TIME]: 'PartTime',
+  [JobType.CONTRACT]: 'Contract',
+  [JobType.INTERNSHIP]: 'Intern',
+};

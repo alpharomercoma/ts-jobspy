@@ -20,6 +20,7 @@ import {
   Site,
 } from '../model';
 import {
+  boardUrl,
   createLogger,
   createSession,
   extractEmailsFromText,
@@ -62,6 +63,8 @@ interface NaukriJobData {
 }
 
 interface NaukriApiResponse {
+  noOfJobs?: number;
+  /** Left out when nothing matches. */
   jobDetails?: NaukriJobData[];
 }
 
@@ -97,12 +100,10 @@ export class Naukri implements Scraper {
       retryDelay: 5,
     });
 
-    // Update session headers; a caller-supplied userAgent overrides the default.
+    // A caller-supplied userAgent is deliberately not applied: any other
+    // identity is refused (see HEADERS and the userAgent option docs).
     if (this.session.defaults.headers) {
       Object.assign(this.session.defaults.headers, HEADERS);
-      if (this.userAgent) {
-        this.session.defaults.headers['user-agent'] = this.userAgent;
-      }
     }
 
     log.info('Naukri scraper initialized');
@@ -123,8 +124,8 @@ export class Naukri implements Scraper {
 
     // Options Naukri's search request cannot express. Declared unconditionally:
     // the orchestrator intersects this list with the options the caller actually
-    // supplied, so a filter is never reported unless it was set. isRemote (remote
-    // param) and hoursOld (days param) ARE applied, so they are omitted here.
+    // supplied, so a filter is never reported unless it was set. isRemote (wfhType
+    // param) and hoursOld (jobAge param) ARE applied, so they are omitted here.
     const unsupportedOptions: string[] = ['distance', 'jobType', 'easyApply'];
 
     const finish = (): JobResponse => ({
@@ -152,14 +153,14 @@ export class Naukri implements Scraper {
         src: 'jobsearchDesk',
         latLong: '',
         location: input.location,
-        remote: input.isRemote ? 'true' : undefined,
+        wfhType: input.isRemote ? 2 : undefined,
       };
 
       if (secondsOld) {
         // Naukri filters by whole days. Sub-day values would floor to 0 and
         // silently disable the filter, so apply it at day granularity with a
         // floor of 1 day; values >= 24h map to their exact day count.
-        params.days = Math.max(1, Math.floor(secondsOld / 86400));
+        params.jobAge = Math.max(1, Math.floor(secondsOld / 86400));
       }
 
       // Filter out undefined values
@@ -189,11 +190,21 @@ export class Naukri implements Scraper {
         }
 
         const data = response.data;
-        const jobDetails = data.jobDetails ?? [];
+        const jobDetails = data?.jobDetails ?? [];
+        // Only an explicit count of zero is an empty result.
+        if (!Array.isArray(data?.jobDetails) && data?.noOfJobs !== 0) {
+          throw new NaukriException(
+            'Naukri response shape is unrecognized: jobDetails is missing (schema changed or request blocked)'
+          );
+        }
 
         log.info(`Received ${jobDetails.length} job entries from API`);
 
         if (jobDetails.length === 0) {
+          const counted = data.noOfJobs ?? 0;
+          if (requestCount === 1 && counted > (page - 1) * this.jobsPerPage) {
+            throw new NaukriException(`Naukri counted ${counted} jobs but listed none`);
+          }
           log.warning('No job details found in API response');
           break;
         }
@@ -277,7 +288,7 @@ export class Naukri implements Scraper {
     const compensation = this.getCompensation(job.placeholders);
     const datePosted = this.parseDate(job.footerPlaceholderLabel, job.createdDate);
 
-    const jobUrl = `https://www.naukri.com${job.jdURL ?? `/job/${jobId}`}`;
+    const jobUrl = boardUrl(job.jdURL || `/job/${jobId}`, 'https://www.naukri.com', 'naukri.com');
     // The description is always present in Naukri's search response, so use it
     // directly - it must not be gated behind linkedinFetchDescription.
     const rawDescription = job.jobDescription ?? null;

@@ -25,12 +25,14 @@ import {
   markdownConverter,
   plainConverter,
   removeAttributes,
+  escapeHtml,
   extractEmailsFromText,
   loadHtml,
 } from '../util';
+import { BrowserTab } from '../browser';
 import { RateLimitException, ZipRecruiterException } from '../exception';
 import { HEADERS, COOKIE_DATA } from './constant';
-import { addParams, getJobTypeEnum } from './util';
+import { addParams, cardToJob, getJobTypeEnum, readJobCards } from './util';
 
 const log = createLogger('ZipRecruiter');
 
@@ -96,6 +98,8 @@ export class ZipRecruiter implements Scraper {
     this.scraperInput = input;
     this.seenUrls.clear();
     this.enrichmentErrors = [];
+
+    if (input.browserUrl) return this.scrapeWithBrowser(input.browserUrl, input);
 
     this.session = createSession({
       siteDomain: 'ziprecruiter.com',
@@ -179,6 +183,81 @@ export class ZipRecruiter implements Scraper {
   }
 
   /**
+   * Read the site's search pages in the caller's Chrome. Only the plain search
+   * is used: the site answers a URL that carries filters with a challenge.
+   */
+  private async scrapeWithBrowser(browserUrl: string, input: ScraperInput): Promise<JobResponse> {
+    const { offset = 0, resultsWanted = 15, signal } = input;
+    const query = new URLSearchParams({
+      search: input.searchTerm ?? '',
+      location: input.location ?? '',
+    });
+    const jobs: JobPost[] = [];
+    const errors: string[] = [];
+    let skip = offset % this.jobsPerPage;
+
+    const tab = await BrowserTab.open(browserUrl, {
+      siteDomain: /(^|\.)ziprecruiter\.com$/,
+      timeoutMs: 30_000,
+      signal,
+    });
+    try {
+      const firstPage = Math.floor(offset / this.jobsPerPage) + 1;
+      for (let page = firstPage; jobs.length < resultsWanted; page++) {
+        try {
+          if (page > firstPage) await sleep(this.delay * 1000, signal);
+          const path = page === 1 ? '/jobs-search' : `/jobs-search/${page}`;
+          const { html } = await tab.load(`${this.baseUrl}${path}?${query}`, (p) =>
+            p.html.includes('totalListings')
+          );
+          const results = readJobCards(html);
+          if (!results) {
+            throw new ZipRecruiterException(
+              /<title>Just a moment/i.test(html)
+                ? 'ZipRecruiter showed a challenge page instead of results: open ziprecruiter.com in the browser at browserUrl, answer it yourself, then run the search again'
+                : 'ZipRecruiter showed a page without the job data the site embeds'
+            );
+          }
+          const { cards, total } = results;
+          const known = this.seenUrls.size;
+          if (cards.length === 0 && (page - 1) * this.jobsPerPage < total) {
+            throw new ZipRecruiterException(`ZipRecruiter counted ${total} jobs but listed none`);
+          }
+          for (const card of cards.slice(skip)) {
+            if (jobs.length >= resultsWanted) break;
+            if (this.seenUrls.has(card.listingKey)) continue;
+            this.seenUrls.add(card.listingKey);
+            try {
+              const job = cardToJob(card, this.baseUrl);
+              if (job.description && input.descriptionFormat === DescriptionFormat.HTML) {
+                job.description = escapeHtml(job.description);
+              }
+              jobs.push(job);
+            } catch (e) {
+              errors.push(`page ${page}: ${e instanceof Error ? e.message : String(e)}`);
+            }
+          }
+          skip = 0;
+          // Past the last listing, or a page that only repeats earlier ones.
+          if (page * this.jobsPerPage >= total || this.seenUrls.size === known) break;
+        } catch (e) {
+          if (jobs.length === 0) throw e;
+          errors.push(`page ${page}: ${e instanceof Error ? e.message : String(e)}`);
+          break;
+        }
+      }
+    } finally {
+      tab.close();
+    }
+    if (jobs.length === 0 && errors.length > 0) throw new ZipRecruiterException(errors.join('; '));
+    return {
+      jobs,
+      ...(errors.length > 0 && { errors }),
+      unsupportedOptions: ['distance', 'jobType', 'easyApply', 'hoursOld', 'isRemote'],
+    };
+  }
+
+  /**
    * Fetch one search page and enrich only the part of it that falls inside the
    * requested window: pass over the first `skip` unique listings, then collect
    * up to `want` jobs.
@@ -211,7 +290,13 @@ export class ZipRecruiter implements Scraper {
           'ZipRecruiter responded with HTTP 429 (blocked for too many requests)'
         );
       }
-      throw new ZipRecruiterException(`ZipRecruiter responded with status code ${response.status}`);
+      throw new ZipRecruiterException(
+        `ZipRecruiter responded with status code ${response.status}${
+          response.status === 403
+            ? ' (blocked). Set browserUrl to read it through your own Chrome'
+            : ''
+        }`
+      );
     }
 
     const resData = response.data;

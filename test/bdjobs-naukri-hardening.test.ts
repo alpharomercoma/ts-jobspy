@@ -1,11 +1,10 @@
 /**
- * Hardening for the BDJobs and Naukri scrapers (adversarial QA, 2026-09).
+ * The Bayt, BDJobs and Naukri scrapers against the responses the boards send
+ * today (shapes recorded live 2026-12-29).
  *
- * - BDJobs: a card's detail href is scraped content. It must never steer the
- *   detail request off bdjobs.com (SSRF), and it must not be logged or echoed
- *   in full. Details are fetched once per unique job, and a page that adds no
- *   new jobs ends paging instead of running to the page cap.
- * - Naukri: a full page containing only already-seen jobs ends paging.
+ * Shared rules: a page that adds no new jobs ends paging instead of running to
+ * the page cap, a payload without its expected data is an error and never
+ * "empty", and only a genuine zero-match answer is empty.
  *
  * The session is mocked like test/wall-detection.test.ts; page delays are
  * real production code, so the paging tests run under jest fake timers.
@@ -19,22 +18,21 @@ jest.mock('../src/util', () => {
   return { ...actual, createSession: jest.fn() };
 });
 
-type FakeResponse = {
-  status: number;
-  data: unknown;
-  request?: { res?: { responseUrl?: string } };
-};
+type FakeResponse = { status: number; data: unknown };
+type Params = Record<string, string | number | undefined>;
 
-/** Install a session whose get() answers per URL; returns the get mock for call inspection. */
-function fakeSession(answer: (url: string) => FakeResponse) {
-  const get = jest.fn().mockImplementation(async (url: string) => answer(url));
+/** Install a session whose get() answers per request; returns the get mock for call inspection. */
+function fakeSession(answer: (url: string, params: Params) => FakeResponse) {
+  const get = jest
+    .fn()
+    .mockImplementation(async (url: string, config?: { params?: Params }) =>
+      answer(url, config?.params ?? {})
+    );
   (createSession as jest.Mock).mockReturnValue({ defaults: { headers: {} }, get });
   return get;
 }
 
-function requestedUrls(get: jest.Mock): string[] {
-  return get.mock.calls.map(([url]) => String(url));
-}
+const paramsOf = (get: jest.Mock, call = 0): Params => get.mock.calls[call][1].params;
 
 function input(overrides: Partial<ScraperInput>): ScraperInput {
   return { searchTerm: 'engineer', offset: 0, resultsWanted: 5, ...overrides } as ScraperInput;
@@ -45,143 +43,283 @@ afterEach(() => {
 });
 
 // ---------------------------------------------------------------------------
-// BDJobs fixtures
+// BDJobs
 // ---------------------------------------------------------------------------
 
-const BD_SEARCH_URL = 'https://jobs.bdjobs.com/jobsearch.asp';
-/** The redirect check needs the final URL to stay on the search host. */
-const BD_ON_HOST = { res: { responseUrl: 'https://jobs.bdjobs.com/jobsearch.asp?txtsearch=x' } };
+const BD_API = 'https://api.bdjobs.com/jobs/api/v1';
+const BD_SEARCH = `${BD_API}/JobSearch/GetJobSearch`;
+const BD_DETAIL = `${BD_API}/JobSubsystem/jobDetails`;
 
-function bdCard(href: string, title: string, company: string): string {
-  return (
-    '<div class="norm-jobs-wrapper">' +
-    `<div class="job-title-text"><a href="${href}">${title}</a></div>` +
-    `<div class="comp-name-text">${company}</div>` +
-    '<div class="locon-text-d">Dhaka</div>' +
-    '</div>'
-  );
+function bdJob(id: number, overrides: object = {}) {
+  return {
+    Jobid: String(id),
+    jobTitle: `Engineer ${id}`,
+    companyName: 'Acme Ltd.',
+    location: 'Dhaka',
+    publishDate: '2026-12-28T09:00:00Z',
+    deadline: 'Jan 05, 2027',
+    JobType: 'FullTime',
+    WorkPlace: 'Office',
+    Salary: 'Tk. 25000 - 40000 (Monthly)',
+    logoUrl: '',
+    ...overrides,
+  };
 }
 
-function bdSearchPage(cards: string[]): string {
-  return `<html><body>${cards.join('')}</body></html>`;
-}
+const bdPage = (jobs: object[], total = jobs.length) => ({
+  status: 200,
+  data: {
+    statuscode: '1',
+    data: jobs,
+    premiumData: [bdJob(999)],
+    common: { total_records_found: total },
+  },
+});
 
-const BD_DETAIL_PAGE =
-  '<html><body><div class="jobcontent"><h4 id="job_resp">Responsibilities</h4>' +
-  '<ul><li>Build things</li></ul><hr></div></body></html>';
+const bdDetail = (id: unknown) => ({
+  status: 200,
+  data: {
+    statuscode: '0',
+    data: [
+      {
+        JobId: String(id),
+        JobDescription: `<ul><li>Build thing ${id}</li></ul>`,
+        EducationRequirements: '<p>BSc</p>',
+        experience: '',
+        AdditionJobRequirements: '<p>Curiosity</p>',
+      },
+    ],
+  },
+});
 
-function bdSession(searchPage: string) {
-  return fakeSession((url) =>
-    url === BD_SEARCH_URL
-      ? { status: 200, data: searchPage, request: BD_ON_HOST }
-      : { status: 200, data: BD_DETAIL_PAGE, request: BD_ON_HOST }
-  );
-}
-
-describe('BDJobs: a scraped detail link never steers a request off bdjobs.com', () => {
-  it('skips the fetch for an absolute href on another host and names only the host', async () => {
-    const { BDJobs } = await import('../src/bdjobs');
-    const evil = 'http://127.0.0.1/jobdetail.asp?jobid=EVIL1';
-    const get = bdSession(bdSearchPage([bdCard(evil, 'Planted job', 'Planted Co')]));
-
-    const result = await new BDJobs({}).scrape(input({ resultsWanted: 1 }));
-
-    const urls = requestedUrls(get);
-    expect(urls.some((u) => u.includes('127.0.0.1'))).toBe(false);
-    expect(urls).toEqual([BD_SEARCH_URL]);
-
-    expect(result.errors).toEqual(['card 0: detail link points off-site (127.0.0.1)']);
-    expect(result.errors?.join('\n')).not.toContain(evil);
-
-    // The card's own fields still come back; only the enrichment is refused
-    // and the untrusted URL is not reported as the job's URL.
-    expect(result.jobs).toHaveLength(1);
-    expect(result.jobs[0]).toMatchObject({
-      title: 'Planted job',
-      companyName: 'Planted Co',
-      jobUrl: '',
-    });
-    expect(result.jobs[0].description).toBeUndefined();
+const bdSession = (pages: Record<number, FakeResponse>) =>
+  fakeSession((url, params) => {
+    if (url === BD_SEARCH) return pages[Number(params.pg)] ?? bdPage([]);
+    if (url === BD_DETAIL) return bdDetail(params.jobId);
+    throw new Error(`unexpected GET ${url}`);
   });
 
-  it('fetches only http(s) links on bdjobs.com or one of its subdomains', async () => {
+const bdDetailIds = (get: jest.Mock) =>
+  get.mock.calls.filter(([url]) => url === BD_DETAIL).map(([, config]) => config.params.jobId);
+
+const manyBd = (from: number, count: number) =>
+  Array.from({ length: count }, (_, i) => bdJob(from + i));
+
+describe('BDJobs: JSON API', () => {
+  it('maps a listing and its details, and leaves out the unrelated promoted jobs', async () => {
     const { BDJobs } = await import('../src/bdjobs');
-    const get = bdSession(
-      bdSearchPage([
-        bdCard('jobdetail.asp?jobid=OK1', 'Relative', 'Co'),
-        bdCard('https://www.bdjobs.com/jobdetail.asp?jobid=OK2', 'Absolute on-site', 'Co'),
-        bdCard('https://bdjobs.com.evil.example/jobdetail.asp?jobid=X1', 'Suffix trick', 'Co'),
-        bdCard('//evil.example/jobdetail.asp?jobid=X2', 'Protocol-relative', 'Co'),
-        bdCard('ftp://jobs.bdjobs.com/jobdetail.asp?jobid=X3', 'Wrong scheme', 'Co'),
-      ])
+    bdSession({ 1: bdPage([bdJob(1)]) });
+    const result = await new BDJobs({}).scrape(input({}));
+
+    expect(result.errors).toBeUndefined();
+    expect(result.jobs).toHaveLength(1);
+    expect(result.jobs[0]).toMatchObject({
+      id: 'bdjobs-1',
+      title: 'Engineer 1',
+      companyName: 'Acme Ltd.',
+      jobUrl: 'https://bdjobs.com/h/details/1',
+      location: { city: 'Dhaka', country: 'bangladesh' },
+      // The publication date, never the application deadline.
+      datePosted: new Date('2026-12-28T09:00:00Z'),
+      jobType: ['fulltime'],
+      isRemote: false,
+      compensation: { interval: 'monthly', minAmount: 25000, maxAmount: 40000, currency: 'BDT' },
+    });
+    const description = result.jobs[0].description ?? '';
+    expect(description).toContain('Build thing 1');
+    expect(description).toContain('BSc');
+    expect(description).toContain('Curiosity');
+  });
+
+  it('reads several job types, a home workplace, one-figure and undisclosed salaries', async () => {
+    const { BDJobs } = await import('../src/bdjobs');
+    bdSession({
+      1: bdPage([
+        bdJob(1, { JobType: 'FullTime,PartTime', WorkPlace: 'Office,Home', Salary: '--' }),
+        bdJob(2, {
+          JobType: 'Intern',
+          Salary: 'Tk. 10000 (Monthly)',
+          location: 'Anywhere in Bangladesh',
+        }),
+      ]),
+    });
+    const [a, b] = (await new BDJobs({}).scrape(input({}))).jobs;
+    expect(a).toMatchObject({
+      jobType: ['fulltime', 'parttime'],
+      isRemote: true,
+      compensation: null,
+    });
+    expect(b).toMatchObject({
+      jobType: ['internship'],
+      compensation: { minAmount: 10000, maxAmount: 10000 },
+      location: { city: undefined, country: 'bangladesh' },
+    });
+  });
+
+  it('sends the filters the API has and reports only the others', async () => {
+    const { BDJobs } = await import('../src/bdjobs');
+    const get = bdSession({ 1: bdPage([]) });
+    const result = await new BDJobs({}).scrape(
+      input({ jobType: 'internship' as ScraperInput['jobType'], isRemote: true, hoursOld: 24 })
     );
+    expect(paramsOf(get)).toMatchObject({
+      keyword: 'engineer',
+      jobNature: 'Intern',
+      workplace: 1,
+      // The board counts calendar days with today as 1, so 24 hours reach into 2.
+      postedWithin: 2,
+    });
+    expect(result.unsupportedOptions).toEqual(['location', 'distance', 'easyApply']);
 
-    const result = await new BDJobs({}).scrape(input({ resultsWanted: 5 }));
+    bdSession({ 1: bdPage([]) });
+    const odd = await new BDJobs({}).scrape(
+      input({ jobType: 'volunteer' as ScraperInput['jobType'] })
+    );
+    expect(odd.unsupportedOptions).toContain('jobType');
+  });
 
-    expect(requestedUrls(get)).toEqual([
-      BD_SEARCH_URL,
-      'https://jobs.bdjobs.com/jobdetail.asp?jobid=OK1',
-      'https://www.bdjobs.com/jobdetail.asp?jobid=OK2',
-    ]);
-    expect(result.errors).toEqual([
-      'card 2: detail link points off-site (bdjobs.com.evil.example)',
-      'card 3: detail link points off-site (evil.example)',
-      'card 4: detail link points off-site (jobs.bdjobs.com)',
-    ]);
-    expect(result.jobs.map((j) => j.jobUrl)).toEqual([
-      'https://jobs.bdjobs.com/jobdetail.asp?jobid=OK1',
-      'https://www.bdjobs.com/jobdetail.asp?jobid=OK2',
-      '',
-      '',
-      '',
-    ]);
-    expect(result.jobs[0].description).toContain('Build things');
+  it('drops jobs older than hoursOld that the day filter lets through', async () => {
+    jest.useFakeTimers({ now: new Date('2026-12-29T08:00:00Z') });
+    const { BDJobs } = await import('../src/bdjobs');
+    bdSession({ 1: bdPage([bdJob(1), bdJob(2, { publishDate: '2026-12-28T07:00:00Z' })]) });
+    const result = await new BDJobs({}).scrape(input({ hoursOld: 24 }));
+    expect(result.jobs.map((j) => j.id)).toEqual(['bdjobs-1']);
+  });
+
+  it('fetches details only for the requested window, across pages', async () => {
+    jest.useFakeTimers();
+    const { BDJobs } = await import('../src/bdjobs');
+    const get = bdSession({ 1: bdPage(manyBd(1, 50), 60), 2: bdPage(manyBd(51, 10), 60) });
+    const pending = new BDJobs({}).scrape(input({ offset: 49, resultsWanted: 3 }));
+    await jest.runAllTimersAsync();
+    const result = await pending;
+    expect(result.jobs.map((j) => j.id)).toEqual(['bdjobs-50', 'bdjobs-51', 'bdjobs-52']);
+    expect(bdDetailIds(get)).toEqual(['50', '51', '52']);
+  });
+
+  it('ends paging on a page that adds nothing', async () => {
+    jest.useFakeTimers();
+    const { BDJobs } = await import('../src/bdjobs');
+    const page = bdPage(manyBd(1, 50), 500);
+    const get = bdSession({ 1: page, 2: page, 3: page });
+    const pending = new BDJobs({}).scrape(input({ resultsWanted: 80 }));
+    await jest.runAllTimersAsync();
+    const result = await pending;
+    expect(get.mock.calls.filter(([url]) => url === BD_SEARCH)).toHaveLength(2);
+    expect(result.jobs).toHaveLength(50);
+    expect(result.errors).toBeUndefined();
+  });
+
+  it('keeps a job whose details fail and records why', async () => {
+    const { BDJobs } = await import('../src/bdjobs');
+    fakeSession((url) =>
+      url === BD_SEARCH ? bdPage([bdJob(1)]) : { status: 200, data: { data: null } }
+    );
+    const result = await new BDJobs({}).scrape(input({}));
+    expect(result.jobs[0].description).toBeUndefined();
+    expect(result.errors).toEqual([expect.stringMatching(/^job 1: details .*missing/)]);
+  });
+
+  it('is an error when the listing array is missing, and empty only for an explicit empty one', async () => {
+    const { BDJobs } = await import('../src/bdjobs');
+    fakeSession(() => ({ status: 200, data: '<html>moved</html>' }));
+    await expect(new BDJobs({}).scrape(input({}))).rejects.toThrow(/shape/);
+    fakeSession(() => bdPage([]));
+    await expect(new BDJobs({}).scrape(input({}))).resolves.toMatchObject({ jobs: [] });
   });
 });
 
-describe('BDJobs: details are fetched once per unique job and paging stops on zero progress', () => {
-  it('fetches each detail once and ends after the first page that adds nothing', async () => {
-    jest.useFakeTimers();
-    const { BDJobs } = await import('../src/bdjobs');
-    const page = bdSearchPage([
-      bdCard('jobdetail.asp?jobid=A1', 'Job A', 'Co A'),
-      bdCard('/jobdetail.asp?jobid=B2', 'Job B', 'Co B'),
+// ---------------------------------------------------------------------------
+// Bayt
+// ---------------------------------------------------------------------------
+
+function baytCard(id: number, tags = '', company = '<a href="/en/company/acme-1/">Acme</a>') {
+  return `<li data-js-job="" data-job-id="${id}">
+    <h2><a href="/en/uae/jobs/engineer-${id}/">Engineer ${id}</a></h2>
+    <div class="job-company-location-wrapper"><div>${company}</div></div>
+    <div class="jb-descr">Summary</div>
+    <div class="jb-tags"><dl>${tags}</dl></div>
+    <span data-automation-id="job-active-date" data-automation-jobactivedate="1798116081">4 days ago</span>
+  </li>`;
+}
+const baytPage = (cards: string[]) => ({
+  status: 200,
+  data: `<html><ul>${cards.join('')}</ul></html>`,
+});
+const BAYT_TAGS =
+  '<dt class="jb-label-location"><span>Ad Difa, Riyadh, Saudi Arabia</span></dt>' +
+  '<dt class="jb-label-salary">AED 29,380 - AED 33,053</dt>' +
+  '<dt class="jb-label-remote">Remote</dt>';
+const BAYT_NONE = '<p>Sorry, we found no jobs matching your search criteria.</p>';
+
+describe('Bayt: cards as the board serves them today', () => {
+  it('connects with the browser handshake and reads every field of a card', async () => {
+    const { BaytScraper } = await import('../src/bayt');
+    fakeSession(() => baytPage([baytCard(7, BAYT_TAGS)]));
+    const result = await new BaytScraper({}).scrape(input({ resultsWanted: 1 }));
+    expect(createSession).toHaveBeenLastCalledWith(expect.objectContaining({ browserTls: true }));
+    expect(result.jobs).toEqual([
+      expect.objectContaining({
+        id: 'bayt-7',
+        title: 'Engineer 7',
+        companyName: 'Acme',
+        jobUrl: 'https://www.bayt.com/en/uae/jobs/engineer-7/',
+        location: { city: 'Ad Difa', state: 'Riyadh', country: 'Saudi Arabia' },
+        isRemote: true,
+        datePosted: new Date(1798116081 * 1000),
+        compensation: { interval: 'monthly', minAmount: 29380, maxAmount: 33053, currency: 'AED' },
+      }),
     ]);
-    const get = bdSession(page);
-
-    // Every page is identical, so page 2 repeats page 1 and must end the loop.
-    const pending = new BDJobs({}).scrape(input({ resultsWanted: 5 }));
-    await jest.runAllTimersAsync();
-    const result = await pending;
-
-    const urls = requestedUrls(get);
-    expect(urls.filter((u) => u === BD_SEARCH_URL)).toHaveLength(2);
-    expect(urls.filter((u) => u.includes('jobid=A1'))).toHaveLength(1);
-    expect(urls.filter((u) => u.includes('jobid=B2'))).toHaveLength(1);
-
-    expect(result.jobs.map((j) => j.id)).toEqual(['A1', 'B2']);
-    // Running out of distinct jobs is normal, not an error.
-    expect(result.errors).toBeUndefined();
   });
 
-  it('does not re-fetch a job that appears twice on the same page', async () => {
-    jest.useFakeTimers();
-    const { BDJobs } = await import('../src/bdjobs');
-    const get = bdSession(
-      bdSearchPage([
-        bdCard('jobdetail.asp?jobid=A1', 'Job A (featured)', 'Co A'),
-        bdCard('jobdetail.asp?jobid=A1', 'Job A', 'Co A'),
-      ])
-    );
+  it('reads a country-only location, a confidential company and a dollar salary', async () => {
+    const { BaytScraper } = await import('../src/bayt');
+    const tags =
+      '<dt class="jb-label-location">Kuwait</dt><dt class="jb-label-salary">$1,000 - $1,500</dt>';
+    fakeSession(() => baytPage([baytCard(1, tags, 'Confidential Company'), baytCard(2)]));
+    const { jobs } = await new BaytScraper({}).scrape(input({ resultsWanted: 2 }));
+    expect(jobs[0]).toMatchObject({
+      companyName: 'Confidential Company',
+      location: { country: 'Kuwait' },
+      isRemote: false,
+      compensation: { minAmount: 1000, maxAmount: 1500, currency: 'USD' },
+    });
+    expect(jobs[1]).toMatchObject({ location: null, compensation: null });
+  });
 
-    // Wanting 2 keeps the loop alive past the first card and onto page 2.
-    const pending = new BDJobs({}).scrape(input({ resultsWanted: 2 }));
+  it('reports cards it cannot read, as an error when that is all of them', async () => {
+    const { BaytScraper } = await import('../src/bayt');
+    const broken = '<li data-js-job="" data-job-id="9"><h3>Engineer</h3></li>';
+    fakeSession(() => baytPage([broken]));
+    await expect(new BaytScraper({}).scrape(input({}))).rejects.toThrow(/no title link/);
+    for (const href of ['javascript:alert(1)', 'https://evil.test/job/9']) {
+      const planted = `<li data-js-job="" data-job-id="9"><h2><a href="${href}">Engineer</a></h2></li>`;
+      fakeSession(() => baytPage([planted]));
+      await expect(new BaytScraper({}).scrape(input({}))).rejects.toThrow(/links off the board/);
+    }
+    fakeSession(() => baytPage([broken, baytCard(1)]));
+    const result = await new BaytScraper({}).scrape(input({ resultsWanted: 1 }));
+    expect(result.jobs).toHaveLength(1);
+    expect(result.errors).toHaveLength(1);
+  });
+
+  it('counts a repeated job once and ends paging on a page that adds nothing', async () => {
+    jest.useFakeTimers();
+    const { BaytScraper } = await import('../src/bayt');
+    const get = fakeSession(() => baytPage([baytCard(1), baytCard(2), baytCard(1)]));
+    const pending = new BaytScraper({}).scrape(input({ resultsWanted: 9 }));
     await jest.runAllTimersAsync();
     const result = await pending;
+    expect(result.jobs.map((j) => j.id)).toEqual(['bayt-1', 'bayt-2']);
+    expect(get).toHaveBeenCalledTimes(2);
+  });
 
-    expect(requestedUrls(get).filter((u) => u.includes('jobid=A1'))).toHaveLength(1);
-    expect(result.jobs).toHaveLength(1);
-    expect(result.errors).toBeUndefined();
+  it('is empty only when the board says so; a page without cards or that notice is an error', async () => {
+    const { BaytScraper } = await import('../src/bayt');
+    fakeSession(() => baytPage([BAYT_NONE]));
+    await expect(new BaytScraper({}).scrape(input({}))).resolves.toMatchObject({ jobs: [] });
+    fakeSession(() => baytPage(['<h1>Just a moment...</h1>']));
+    await expect(new BaytScraper({}).scrape(input({}))).rejects.toThrow(/no job cards/);
   });
 });
 
@@ -207,6 +345,24 @@ function nkPage(ids: number[]) {
 
 const nkIds = (from: number, to: number) =>
   Array.from({ length: to - from + 1 }, (_, i) => from + i);
+
+describe('Naukri: job links', () => {
+  it('falls back to the job id without a link, and refuses one off the board', async () => {
+    const { Naukri } = await import('../src/naukri');
+    const page = (jdURL: string) => ({
+      status: 200,
+      data: { jobDetails: [{ ...nkJob(1), jdURL }] },
+    });
+    fakeSession(() => page(''));
+    const { jobs } = await new Naukri({}).scrape(input({ resultsWanted: 1 }));
+    expect(jobs[0].jobUrl).toBe('https://www.naukri.com/job/1');
+    fakeSession(() => page('https://evil.test/1'));
+    const refused = await new Naukri({}).scrape(input({ resultsWanted: 1 }));
+    // No jobs plus a recorded error is what scrapeJobs reports as 'error', not 'empty'.
+    expect(refused.jobs).toHaveLength(0);
+    expect(refused.errors?.join()).toMatch(/links off the board/);
+  });
+});
 
 describe('Naukri: a page that adds no new jobs ends paging', () => {
   it('stops after the same full page comes back twice', async () => {
@@ -239,5 +395,38 @@ describe('Naukri: a page that adds no new jobs ends paging', () => {
     expect(get.mock.calls).toHaveLength(3);
     expect(result.jobs).toHaveLength(30);
     expect(result.errors).toBeUndefined();
+  });
+});
+
+describe('Naukri: request and honesty', () => {
+  it('identifies as the client the API admits, even when a userAgent is set', async () => {
+    const { Naukri } = await import('../src/naukri');
+    fakeSession(() => nkPage([1]));
+    await new Naukri({ userAgent: 'Mozilla/5.0 custom' }).scrape(input({}));
+    const session = (createSession as jest.Mock).mock.results.at(-1)?.value;
+    expect(session.defaults.headers['user-agent']).toMatch(/^okhttp\//);
+  });
+
+  it('uses the filter names the API honors', async () => {
+    const { Naukri } = await import('../src/naukri');
+    const get = fakeSession(() => nkPage([1]));
+    await new Naukri({}).scrape(input({ isRemote: true, hoursOld: 72, location: 'Pune' }));
+    expect(paramsOf(get)).toMatchObject({ wfhType: 2, jobAge: 3, location: 'Pune' });
+    // Measured: the API ignores these two, returning the unfiltered total.
+    expect(paramsOf(get)).not.toHaveProperty('remote');
+    expect(paramsOf(get)).not.toHaveProperty('days');
+  });
+
+  it('is empty only when the API counts zero jobs; a missing list is an error', async () => {
+    const { Naukri } = await import('../src/naukri');
+    fakeSession(() => ({ status: 200, data: { noOfJobs: 0 } }));
+    await expect(new Naukri({}).scrape(input({}))).resolves.toMatchObject({ jobs: [] });
+    fakeSession(() => ({ status: 200, data: { message: 'changed' } }));
+    await expect(new Naukri({}).scrape(input({}))).rejects.toThrow(/shape/);
+    fakeSession(() => ({ status: 200, data: { noOfJobs: 100, jobDetails: [] } }));
+    await expect(new Naukri({}).scrape(input({}))).rejects.toThrow(/counted 100 jobs/);
+    await expect(new Naukri({}).scrape(input({ offset: 100 }))).resolves.toMatchObject({
+      jobs: [],
+    });
   });
 });

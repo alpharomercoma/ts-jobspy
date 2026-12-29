@@ -26,6 +26,7 @@ describe('Google site domain pattern', () => {
       'www.google.com.ph',
       'www.google.co.uk',
       'www.google.de',
+      'www.google.cat',
       'consent.google.com',
       'google.com',
     ]) {
@@ -33,6 +34,9 @@ describe('Google site domain pattern', () => {
     }
     for (const host of [
       'www.google.evil',
+      'google.abc.de',
+      'google.xyz.io',
+      'google.dev',
       'google.com.evil.example',
       'notgoogle.com',
       'evil.test',
