@@ -15,7 +15,8 @@
  * (wall, parser drift, unexpected status) still fails the run, and so does a
  * 'partial' result unless its only interruptions were 429s on later pages.
  *
- * Usage: node scripts/scrape-health.mjs [--json out.json]
+ * Usage: node scripts/scrape-health.mjs [--site name] [--json out.json]
+ * SCRAPE_HEALTH_BROWSER_URL is the Chrome that Google and ZipRecruiter need.
  * Requires a prior `npm run build` (imports from dist/).
  */
 import { readFileSync, writeFileSync, appendFileSync } from 'node:fs';
@@ -37,12 +38,17 @@ const PROBE = {
   location: 'San Francisco, CA',
   resultsWanted: 5,
   country: 'usa',
+  timeoutMs: 180_000,
+  ...(process.env.SCRAPE_HEALTH_BROWSER_URL && { browserUrl: process.env.SCRAPE_HEALTH_BROWSER_URL }),
 };
+
+// Naukri covers India: a US location could rightly find nothing.
+const PROBE_BY_SITE = { naukri: { location: 'Bengaluru' } };
 
 async function probe(site) {
   const t0 = Date.now();
   try {
-    const { jobs, meta } = await scrapeJobs({ ...PROBE, sites: site });
+    const { jobs, meta } = await scrapeJobs({ ...PROBE, ...PROBE_BY_SITE[site], sites: site });
     const siteMeta = meta.sites[0];
     const fieldCoverage = {
       title: jobs.filter((j) => j.title).length,
@@ -73,8 +79,14 @@ async function probe(site) {
   }
 }
 
+const siteArg = process.argv.indexOf('--site');
+const sites = siteArg === -1 ? Object.keys(expected.sites) : [process.argv[siteArg + 1]];
+if (!sites.every((site) => site in expected.sites)) {
+  throw new Error(`--site must be one of: ${Object.keys(expected.sites).join(', ')}`);
+}
+
 const results = [];
-for (const site of Object.keys(expected.sites)) {
+for (const site of sites) {
   let result = await probe(site);
   if (expected.sites[site].working && isRateLimited(result)) {
     console.error(

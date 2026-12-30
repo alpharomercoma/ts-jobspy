@@ -1,31 +1,13 @@
 {
-  "comment": "Expected live status per site, as verified from a residential IP. CI runners use datacenter IPs, so some sites that work locally may be blocked in CI - mark those working:false with a reason so the daily health check only alerts on true regressions. The probe iterates every key here, so all supported sites are listed.",
+  "comment": "Boards whose failure fails the daily health check: working:true for every board, since 2026-12-30. Each board is its own job in .github/workflows/scrape-health.yml, so one failing never stops the check of the others. working:false with a reason silences a board; add a new board here and to the workflow's matrix.",
   "sites": {
     "indeed": { "working": true },
     "linkedin": { "working": true },
-    "google": {
-      "working": false,
-      "reason": "only answers a real browser: needs browserUrl, which this probe does not set"
-    },
-    "glassdoor": {
-      "working": false,
-      "reason": "works from a residential IP (verified 2026-12-29); not yet seen working from a CI runner. Set working:true once the daily probe reports an improvement"
-    },
-    "ziprecruiter": {
-      "working": false,
-      "reason": "only answers a real browser: needs browserUrl, which this probe does not set; US/CA only"
-    },
-    "bayt": {
-      "working": false,
-      "reason": "unreliable: on 2026-12-29 it worked from a residential IP, then answered every search with a Cloudflare challenge a few hours later"
-    },
-    "naukri": {
-      "working": false,
-      "reason": "works from a residential IP (verified 2026-12-29); not yet seen working from a CI runner. Set working:true once the daily probe reports an improvement"
-    },
-    "bdjobs": {
-      "working": false,
-      "reason": "works from a residential IP (verified 2026-12-29); not yet seen working from a CI runner. Set working:true once the daily probe reports an improvement"
-    }
+    "google": { "working": true },
+    "glassdoor": { "working": true },
+    "ziprecruiter": { "working": true },
+    "bayt": { "working": true },
+    "naukri": { "working": true },
+    "bdjobs": { "working": true }
   }
 }
