@@ -14,7 +14,7 @@ import { readJobCards } from '../src/ziprecruiter/util';
 type Command = { id: number; method: string; params: Record<string, unknown>; sessionId?: string };
 
 /** A DevTools endpoint whose page walks through `states`, one per look. */
-function fakeBrowser(states: unknown[], noise?: string) {
+function fakeBrowser(states: unknown[], noise?: string, answerMs = 0) {
   const sent: Command[] = [];
   let closed = false;
   class FakeSocket extends EventTarget {
@@ -35,7 +35,7 @@ function fakeBrowser(states: unknown[], noise?: string) {
       };
       const result = answers[command.method]?.() ?? {};
       const data = noise ?? JSON.stringify({ id: command.id, result });
-      setTimeout(() => this.dispatchEvent(new MessageEvent('message', { data })), 0);
+      setTimeout(() => this.dispatchEvent(new MessageEvent('message', { data })), answerMs);
     }
     close() {
       closed = true;
@@ -115,7 +115,26 @@ describe('BrowserTab', () => {
     }
     c.abort();
     await cancelled;
+    await new Promise((resolve) => setTimeout(resolve, 20));
     expect(browser.methods()).toContain('Target.closeTarget');
+  });
+
+  it('does not wait for a slow browser when cancelled, and still closes the late tab', async () => {
+    browser = fakeBrowser([1], undefined, 200);
+    const c = new AbortController();
+    const pending = openTab(3000, c.signal);
+    const cancelled = expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    while (!browser.methods().includes('Target.createTarget')) {
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    const t0 = Date.now();
+    c.abort();
+    await cancelled;
+    expect(Date.now() - t0).toBeLessThan(100);
+    expect(browser.closed()).toBe(false);
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    expect(browser.methods()).toContain('Target.closeTarget');
+    expect(browser.closed()).toBe(true);
   });
 
   it('does not connect at all when already cancelled', async () => {

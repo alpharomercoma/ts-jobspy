@@ -520,3 +520,11 @@ Right after the 3.1.0 release 2 of 6 searches answered HTTP 500. The body names 
 - Fixed: a 500 is asked once more, after 1 to 2 s, for the same page. A second 500 is reported as before. Every other status is still asked once.
 - Bound: at most 4 tries for one page, not counting redirects within naukri.com. Each of the two requests can reconnect once after a lost connection; a second reconnect would not fit in the request's 10 s timeout, which axios-retry counts the waiting against. Checked in test/naukri-retry.test.ts and with a local stand-in.
 - Corrected: README said that no HTTP status is ever retried. Glassdoor already repeated a 429 that names a short wait.
+
+### Review of the health check and Bayt through `browserUrl` (codex, 2026-12-30)
+
+- Fixed: the proxy forwarder repeated a header of the proxy in the log as it came; it did not notice a client that left while the tunnel was still being opened; it had no limit during a try. A Chrome that ignored the first signal was left running. The proxy was used for errors that are no refusal (no Chrome, a timeout, a parser error). HTTP 429 stayed a warning even after other addresses got it too.
+- Fixed: cancelling a scrape while Chrome was still creating the tab waited for Chrome, which could lose the jobs collected before.
+- Kept: a challenge page in the browser is waited out for 30 s. It can let a real browser through by itself, and nobody has to answer it then.
+- Kept: only HTTP 403 makes Bayt turn to the browser. Every challenge it sent so far came with that status; one with another status would still be an `error`.
+- Kept: the data limit counts per board, not over all jobs of a run. The jobs run on separate machines, and only refused boards use the proxy.

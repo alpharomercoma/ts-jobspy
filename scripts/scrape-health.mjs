@@ -8,7 +8,7 @@
  *
  * Exit code is non-zero only when a site we expect to work regresses.
  * Improvements (a blocked site coming back) are reported but do not fail.
- * A site that answers with an error is tried again through a residential proxy
+ * A site that refuses the runner is tried again through a residential proxy
  * when SCRAPE_HEALTH_PROXY_URL is set, a few times (proxyTries), each from another
  * address: several boards refuse CI runners. Without a proxy, HTTP 429
  * (RateLimitException) is retried once after a delay. If it is still rate limited the verdict is
@@ -29,7 +29,7 @@ import { dirname, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { startForwarder, withChrome } from './scrape-health-access.mjs';
-import { isRateLimited, verdictFor } from './scrape-health-verdict.mjs';
+import { isRateLimited, isRefused, verdictFor } from './scrape-health-verdict.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const { scrapeJobs } = await import(join(root, 'dist/index.mjs'));
@@ -56,9 +56,11 @@ const BROWSER_SITES = new Set(['google', 'ziprecruiter', 'bayt']);
 
 const PROXY_URL = process.env.SCRAPE_HEALTH_PROXY_URL;
 // A refusal costs a plain board about 10 KB. A page in Chrome can take 5 MB of a data plan shared
-// with another project: no further try once PROXY_MAX_BYTES are used.
+// with another project: no further try once PROXY_ENOUGH_BYTES are used, and a try that runs wild
+// (a new profile once downloaded 40 MB of Chrome's own files) is cut off at PROXY_MAX_BYTES.
 const proxyTries = (site) => (BROWSER_SITES.has(site) ? 3 : 10);
-const PROXY_MAX_BYTES = 2_000_000;
+const PROXY_ENOUGH_BYTES = 2_000_000;
+const PROXY_MAX_BYTES = 8_000_000;
 
 async function probe(site, proxyUrl) {
   const t0 = Date.now();
@@ -108,10 +110,12 @@ for (const site of sites) {
   let result = await probe(site);
   const direct = { status: result.status, error: result.error };
   let proxyBytes = 0;
-  for (let i = 1; PROXY_URL && result.status === 'error' && i <= proxyTries(site); i += 1) {
-    if (proxyBytes > PROXY_MAX_BYTES) break;
+  const useProxy = PROXY_URL && isRefused(result);
+  for (let i = 1; useProxy && result.status === 'error' && i <= proxyTries(site); i += 1) {
+    if (proxyBytes > PROXY_ENOUGH_BYTES) break;
     console.error(`${site}: ${result.error}; trying through the proxy (${i} of ${proxyTries(site)})`);
-    const proxy = await startForwarder(PROXY_URL.replace('{session}', String(randomInt(1, 1_000_000))));
+    const exit = PROXY_URL.replace('{session}', String(randomInt(1, 1_000_000)));
+    const proxy = await startForwarder(exit, PROXY_MAX_BYTES);
     result = { ...(await probe(site, proxy.url)), proxyTries: i, direct };
     result.proxyBytes = proxyBytes += proxy.bytes();
     proxy.close();

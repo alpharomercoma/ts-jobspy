@@ -104,9 +104,23 @@ export class BrowserTab {
       );
     });
     const tab = new BrowserTab(socket, options);
+    const created = tab
+      .sendForId('Target.createTarget', 'targetId', { url: 'about:blank' })
+      .then((id) => {
+        tab.targetId = id;
+      });
+    const waiting = new AbortController();
     try {
-      tab.targetId = await tab.sendForId('Target.createTarget', 'targetId', { url: 'about:blank' });
-      // Not before: a creation given up halfway leaves a tab nobody can close.
+      await Promise.race([
+        created,
+        new Promise((_, reject) =>
+          options.signal?.addEventListener(
+            'abort',
+            () => reject(new DOMException('Aborted', 'AbortError')),
+            { once: true, signal: waiting.signal }
+          )
+        ),
+      ]);
       options.signal?.addEventListener('abort', tab.onAbort, { once: true });
       tab.sessionId = await tab.sendForId('Target.attachToTarget', 'sessionId', {
         targetId: tab.targetId,
@@ -114,8 +128,11 @@ export class BrowserTab {
       });
       return tab;
     } catch (e) {
-      tab.close();
+      // Cancelled while Chrome still creates the tab: only its answer names the tab to close.
+      void created.catch(() => {}).then(() => tab.close());
       throw e;
+    } finally {
+      waiting.abort();
     }
   }
 

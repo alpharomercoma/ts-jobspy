@@ -13,51 +13,75 @@ import { setTimeout as sleep } from 'node:timers/promises';
 /**
  * A proxy on 127.0.0.1 that passes every tunnel on to `upstream` (http://user:pass@host:port)
  * and adds its credentials. The scrapers and Chrome only see the local address, so no log can
- * hold the password; Chrome also has no option for one. `bytes()` is the data used so far.
+ * hold the password; Chrome also has no option for one. `bytes()` is the data carried so far;
+ * past `maxBytes` every tunnel is cut and no new one opened.
  */
-export async function startForwarder(upstream) {
+export async function startForwarder(upstream, maxBytes) {
   // Checked first: the error of new URL() would print the address with its password.
   if (!URL.canParse(upstream)) throw new Error('the proxy address is not a valid URL');
   const { protocol, hostname, port, username, password } = new URL(upstream);
   if (protocol !== 'http:') throw new Error('the proxy must be an http:// address');
-  const login = Buffer.from(`${decodeURIComponent(username)}:${decodeURIComponent(password)}`);
-  const sockets = new Set();
-  let closed = 0;
+  const secret = decodeURIComponent(password);
+  const login = Buffer.from(`${decodeURIComponent(username)}:${secret}`).toString('base64');
+  const clients = new Set();
+  let carried = 0;
+  const count = (chunk) => {
+    if (carried <= maxBytes && carried + chunk.length > maxBytes) {
+      console.error(`proxy: data limit of ${maxBytes} bytes reached`);
+      for (const client of clients) client.destroy();
+    }
+    carried += chunk.length;
+  };
   const server = http.createServer((_req, res) => res.writeHead(405).end());
   server.on('connect', (req, client, head) => {
-    client.on('error', () => client.destroy());
+    let tunnel;
     const refuse = (status, why) => {
+      if (client.destroyed) return;
       console.error(`proxy: no tunnel to ${req.url}: ${why}`);
       client.end(`HTTP/1.1 ${status} Proxy Refused\r\n\r\n`);
     };
+    client.on('error', () => client.destroy());
+    // Read from the start: a socket nobody reads does not report that the client left.
+    const early = [head];
+    const keep = (chunk) => early.push(chunk);
+    client.on('data', keep);
+    client.on('end', () => tunnel || client.destroy());
+    if (carried > maxBytes) return refuse(509, 'data limit reached');
     const connect = http.request({
       host: hostname,
       port: port || 80,
       method: 'CONNECT',
       path: req.url,
-      headers: { host: req.url, 'proxy-authorization': `Basic ${login.toString('base64')}` },
+      headers: { host: req.url, 'proxy-authorization': `Basic ${login}` },
       timeout: 30_000,
+    });
+    clients.add(client);
+    client.on('close', () => {
+      clients.delete(client);
+      connect.destroy();
+      tunnel?.destroy();
     });
     connect.on('timeout', () => connect.destroy(new Error('timed out')));
     connect.on('error', (e) => refuse(502, e.code ?? e.message));
     connect.on('connect', (res, socket, first) => {
+      socket.on('error', () => client.destroy());
+      if (client.destroyed) return socket.destroy();
       if (res.statusCode !== 200) {
         socket.destroy();
-        const reason = res.headers['x-webshare-reason'] ?? '';
-        return refuse(res.statusCode, `HTTP ${res.statusCode} ${reason}`.trim());
+        // A plain code such as bandwidthlimit, and nothing that could repeat the password.
+        const reason = String(res.headers['x-webshare-reason'] ?? '');
+        const safe = /^[a-z_]{1,40}$/.test(reason) && !reason.includes(secret) ? ` ${reason}` : '';
+        return refuse(res.statusCode, `HTTP ${res.statusCode}${safe}`);
       }
+      tunnel = socket;
       socket.setTimeout(0);
-      sockets.add(socket);
-      socket.on('error', () => client.destroy());
-      socket.on('close', () => {
-        sockets.delete(socket);
-        closed += socket.bytesRead + socket.bytesWritten;
-        client.destroy();
-      });
-      client.on('close', () => socket.destroy());
+      socket.on('close', () => client.destroy());
+      socket.on('data', count);
+      client.off('data', keep);
+      client.on('data', count);
       client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
       client.write(first);
-      socket.write(head);
+      socket.write(Buffer.concat(early));
       socket.pipe(client).pipe(socket);
     });
     connect.end();
@@ -66,9 +90,9 @@ export async function startForwarder(upstream) {
   await once(server, 'listening');
   return {
     url: `http://127.0.0.1:${server.address().port}`,
-    bytes: () => [...sockets].reduce((sum, s) => sum + s.bytesRead + s.bytesWritten, closed),
+    bytes: () => carried,
     close: () => {
-      for (const socket of sockets) socket.destroy();
+      for (const client of clients) client.destroy();
       server.close();
     },
   };
@@ -111,7 +135,9 @@ export async function withChrome(proxyUrl, use) {
     return await use(`http://127.0.0.1:${port}`);
   } finally {
     chrome.kill();
-    await Promise.race([exit, sleep(5000, undefined, { ref: false })]);
+    await Promise.race([exit, sleep(5000)]);
+    if (!ended) chrome.kill('SIGKILL');
+    await exit;
     if (!kept) rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
 }

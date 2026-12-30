@@ -225,6 +225,7 @@ export class BaytScraper implements Scraper {
     return data as string;
   }
 
+  /** A challenge may let a real browser through by itself, so `load` gets its full time to wait. */
   private async readPage(tab: BrowserTab, url: string): Promise<string> {
     const { html } = await tab.load(
       url,

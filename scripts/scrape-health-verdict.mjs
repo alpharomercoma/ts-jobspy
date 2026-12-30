@@ -17,6 +17,18 @@ export function isRateLimited(result) {
 }
 
 /**
+ * True when the board turned this client away. The scrapers say so in these words, and say
+ * "blocked" wherever a block is one possible cause. Anything else (no Chrome, a timeout, a card
+ * that does not parse) is not about the address, so asking from another one would not help.
+ */
+export function isRefused(result) {
+  return (
+    result.status === 'error' &&
+    /\bblocked\b|HTTP 429|status code 40[136]\b|challenge|CAPTCHA/i.test(result.errorMessage ?? '')
+  );
+}
+
+/**
  * A page-level 429 as the scrapers record it: `page <n>: <Site> responded
  * with HTTP 429 ...`. Anchored so a per-card error that merely mentions
  * "HTTP 429" cannot pass as rate limiting.
@@ -54,7 +66,8 @@ export function verdictFor(result, exp) {
   }
   const working = result.status === 'ok' || result.status === 'partial';
   if (exp.working && !working) {
-    if (isRateLimited(result)) {
+    // Once other addresses were tried too, "this runner is throttled" is no longer the reason.
+    if (isRateLimited(result) && !result.proxyTries) {
       return {
         kind: 'rate-limited',
         label: '🟡 RATE LIMITED (inconclusive: board answered 429, scraper not exercised)',

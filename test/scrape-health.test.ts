@@ -1,5 +1,5 @@
 /** The daily health check: every board is in it, and its proxy forwarder keeps the password to itself. */
-import { type ChildProcess, spawn } from 'node:child_process';
+import { type ChildProcess, execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -20,19 +20,45 @@ test('every board has a job of its own and fails the run when it breaks', () => 
   expect(Object.values(sites)).toEqual(boards.map(() => ({ working: true })));
 });
 
+test('tells a refusal from other errors, and fails a board that a proxy cannot reach either', () => {
+  // ES modules again: ask a Node of its own.
+  const script = `
+    import { isRefused, verdictFor } from ${JSON.stringify(path.join(ROOT, 'scripts/scrape-health-verdict.mjs'))};
+    const error = (errorMessage, more) => ({ status: 'error', errorMessage, ...more });
+    const limited = { errorName: 'RateLimitException' };
+    console.log(JSON.stringify({
+      refused: ['Glassdoor responded with status code 403', 'LinkedIn responded with HTTP 429 (blocked for too many requests)',
+        'ZipRecruiter showed a challenge page instead of results', 'Google asked for a CAPTCHA or consent'].map((m) => isRefused(error(m))),
+      other: ['Chrome did not start: ENOENT', 'indeed: scrape aborted after 60000ms timeout', 'Bayt: failed to extract any jobs',
+        'Naukri API responded with status code 500'].map((m) => isRefused(error(m))),
+      direct: verdictFor(error('HTTP 429', limited), { working: true }).kind,
+      proxied: verdictFor(error('HTTP 429', { ...limited, proxyTries: 10 }), { working: true }).kind,
+    }));`;
+  const out = execFileSync(process.execPath, ['--input-type=module', '-e', script], {
+    encoding: 'utf8',
+  });
+  expect(JSON.parse(out)).toEqual({
+    refused: [true, true, true, true],
+    other: [false, false, false, false],
+    direct: 'rate-limited',
+    proxied: 'regression',
+  });
+});
+
 describe('proxy forwarder', () => {
   let child: ChildProcess;
   let output = '';
 
   /** The forwarder is an ES module, which jest cannot load: run it in a Node of its own. */
-  async function forwardTo(upstream: string): Promise<number> {
+  async function forwardTo(upstream: string, maxBytes = 1e6): Promise<number> {
     output = '';
     child = spawn(process.execPath, [
       '--input-type=module',
       '-e',
       `import { startForwarder } from ${JSON.stringify(path.join(ROOT, 'scripts/scrape-health-access.mjs'))};
-       console.log((await startForwarder(process.argv[1])).url);`,
+       console.log((await startForwarder(process.argv[1], Number(process.argv[2]))).url);`,
       upstream,
+      String(maxBytes),
     ]);
     child.stderr?.on('data', (data) => {
       output += data;
@@ -72,16 +98,54 @@ describe('proxy forwarder', () => {
     }
   });
 
+  test('stops for good once it has carried its limit', async () => {
+    const board = http.createServer((_req, res) => res.end('x'.repeat(50_000)));
+    await once(board.listen(0, '127.0.0.1'), 'listening');
+    const proxy = await startProxy();
+    try {
+      const port = await forwardTo(proxy.url.replace('://', '://u:p@'), 10_000);
+      const target = (board.address() as AddressInfo).port;
+      await ask(port, target);
+      expect(output).toContain('data limit');
+      expect(await ask(port, target)).toMatch(/^HTTP\/1\.1 509 /);
+      expect(proxy.connects).toHaveLength(1);
+    } finally {
+      proxy.close();
+      board.close();
+    }
+  });
+
+  test('lets go of the proxy when the client leaves before the tunnel is up', async () => {
+    const proxy = http.createServer().listen(0, '127.0.0.1');
+    const asked = once(proxy, 'connect'); // never answered
+    await once(proxy, 'listening');
+    try {
+      const port = await forwardTo(`http://u:p@127.0.0.1:${(proxy.address() as AddressInfo).port}`);
+      const client = net.connect(port, '127.0.0.1');
+      client.write('CONNECT board:443 HTTP/1.1\r\nHost: board:443\r\n\r\n');
+      const [, upstream] = (await asked) as [unknown, net.Socket];
+      const released = once(upstream.resume(), 'close');
+      upstream.on('end', () => upstream.end());
+      client.destroy();
+      await released;
+      expect(output).toBe('');
+    } finally {
+      proxy.close();
+    }
+  }, 5000);
+
   test('a refusal by the proxy is passed on without the credentials', async () => {
+    const reasons = ['bandwidthlimit', 'secret'];
     const proxy = http.createServer().listen(0, '127.0.0.1');
     proxy.on('connect', (_req, socket) =>
-      socket.end('HTTP/1.1 402 Payment Required\r\nX-Webshare-Reason: bandwidthlimit\r\n\r\n')
+      socket.end(`HTTP/1.1 402 Payment Required\r\nX-Webshare-Reason: ${reasons.shift()}\r\n\r\n`)
     );
     await once(proxy, 'listening');
     try {
       const port = await forwardTo(
         `http://user-7:secret@127.0.0.1:${(proxy.address() as AddressInfo).port}`
       );
+      expect(await ask(port, 1)).toMatch(/^HTTP\/1\.1 402 /);
       expect(await ask(port, 1)).toMatch(/^HTTP\/1\.1 402 /);
       expect(output).toContain('HTTP 402 bandwidthlimit');
       expect(output).not.toMatch(/user-7|secret/);
