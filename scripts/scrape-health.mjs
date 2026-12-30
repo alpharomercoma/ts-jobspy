@@ -19,7 +19,8 @@
  *
  * Usage: node scripts/scrape-health.mjs [--site name] [--json out.json]
  * SCRAPE_HEALTH_PROXY_URL: http://user:pass@host:port; `{session}` in it becomes a random number.
- * CHROME_PATH: the Chrome that Google and ZipRecruiter are read through (default google-chrome).
+ * CHROME_PATH: the Chrome that BROWSER_SITES are read through (default google-chrome).
+ * CHROME_PROFILE: a profile folder to keep between runs (default: a new, empty one each time).
  * Requires a prior `npm run build` (imports from dist/).
  */
 import { randomInt } from 'node:crypto';
@@ -49,12 +50,13 @@ const PROBE = {
 // Naukri covers India: a US location could rightly find nothing.
 const PROBE_BY_SITE = { naukri: { location: 'Bengaluru' } };
 
-// These only answer a real browser. A CAPTCHA or challenge is never answered, only reported.
-const BROWSER_SITES = new Set(['google', 'ziprecruiter']);
+// Google and ZipRecruiter only answer a real browser, and Bayt nothing else when it refuses a
+// CI runner. A CAPTCHA or challenge is never answered, only reported.
+const BROWSER_SITES = new Set(['google', 'ziprecruiter', 'bayt']);
 
 const PROXY_URL = process.env.SCRAPE_HEALTH_PROXY_URL;
-// Bayt let in 1 of the first 14 addresses, and a refusal costs about 10 KB. A page in Chrome can take
-// 5 MB of a data plan shared with another project: no further try once PROXY_MAX_BYTES are used.
+// A refusal costs a plain board about 10 KB. A page in Chrome can take 5 MB of a data plan shared
+// with another project: no further try once PROXY_MAX_BYTES are used.
 const proxyTries = (site) => (BROWSER_SITES.has(site) ? 3 : 10);
 const PROXY_MAX_BYTES = 2_000_000;
 

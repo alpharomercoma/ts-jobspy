@@ -74,9 +74,15 @@ export async function startForwarder(upstream) {
   };
 }
 
-/** Run `use(browserUrl)` with a new Chrome and an empty profile, both gone afterwards. */
+/**
+ * Run `use(browserUrl)` with a new Chrome, gone afterwards. Its profile is empty and deleted too,
+ * unless CHROME_PROFILE names a folder to keep: ZipRecruiter trusts a profile it has seen before.
+ */
 export async function withChrome(proxyUrl, use) {
-  const profile = mkdtempSync(join(tmpdir(), 'scrape-health-'));
+  const kept = process.env.CHROME_PROFILE;
+  const profile = kept ?? mkdtempSync(join(tmpdir(), 'scrape-health-'));
+  const portFile = join(profile, 'DevToolsActivePort');
+  rmSync(portFile, { force: true }); // a kept profile still has the last run's
   const chrome = spawn(
     process.env.CHROME_PATH ?? 'google-chrome',
     [
@@ -96,7 +102,6 @@ export async function withChrome(proxyUrl, use) {
     chrome.once('exit', (code) => resolve((ended = `Chrome ended early (code ${code})`)));
   });
   try {
-    const portFile = join(profile, 'DevToolsActivePort');
     let port;
     for (let i = 0; i < 120 && !port && !ended; i += 1) {
       await sleep(250);
@@ -107,6 +112,6 @@ export async function withChrome(proxyUrl, use) {
   } finally {
     chrome.kill();
     await Promise.race([exit, sleep(5000, undefined, { ref: false })]);
-    rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    if (!kept) rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
 }
