@@ -43,7 +43,7 @@ const PROBE = {
   location: 'San Francisco, CA',
   resultsWanted: 5,
   country: 'usa',
-  timeoutMs: 120_000,
+  timeoutMs: 60_000, // times 11 tries, still inside the job's 15 minutes
 };
 
 // Naukri covers India: a US location could rightly find nothing.
@@ -53,8 +53,10 @@ const PROBE_BY_SITE = { naukri: { location: 'Bengaluru' } };
 const BROWSER_SITES = new Set(['google', 'ziprecruiter']);
 
 const PROXY_URL = process.env.SCRAPE_HEALTH_PROXY_URL;
-// A try through Chrome takes up to 5 MB of the proxy's data and rarely gets past a wall, so only one.
-const proxyTries = (site) => (BROWSER_SITES.has(site) ? 1 : 3);
+// Bayt lets in about one address in four, and a refusal costs 4 KB. A page in Chrome can take
+// 5 MB of a data plan shared with another project: no further try once PROXY_MAX_BYTES are used.
+const proxyTries = (site) => (BROWSER_SITES.has(site) ? 3 : 10);
+const PROXY_MAX_BYTES = 2_000_000;
 
 async function probe(site, proxyUrl) {
   const t0 = Date.now();
@@ -105,6 +107,7 @@ for (const site of sites) {
   const direct = { status: result.status, error: result.error };
   let proxyBytes = 0;
   for (let i = 1; PROXY_URL && result.status === 'error' && i <= proxyTries(site); i += 1) {
+    if (proxyBytes > PROXY_MAX_BYTES) break;
     console.error(`${site}: ${result.error}; trying through the proxy (${i} of ${proxyTries(site)})`);
     const proxy = await startForwarder(PROXY_URL.replace('{session}', String(randomInt(1, 1_000_000))));
     result = { ...(await probe(site, proxy.url)), proxyTries: i, direct };
