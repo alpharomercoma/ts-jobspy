@@ -29,7 +29,7 @@ import { dirname, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { startForwarder, withChrome } from './scrape-health-access.mjs';
-import { isRateLimited, isRefused, verdictFor } from './scrape-health-verdict.mjs';
+import { isDeadAddress, isRateLimited, isRefused, verdictFor } from './scrape-health-verdict.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const { scrapeJobs } = await import(join(root, 'dist/index.mjs'));
@@ -110,8 +110,9 @@ for (const site of sites) {
   let result = await probe(site);
   const direct = { status: result.status, error: result.error };
   let proxyBytes = 0;
-  const useProxy = PROXY_URL && isRefused(result);
-  for (let i = 1; useProxy && result.status === 'error' && i <= proxyTries(site); i += 1) {
+  for (let i = 1; PROXY_URL && i <= proxyTries(site); i += 1) {
+    // Any other error is the finding: a later refusal must not hide it.
+    if (!isRefused(result) && !(result.proxyTries && isDeadAddress(result))) break;
     if (proxyBytes > PROXY_ENOUGH_BYTES) break;
     console.error(`${site}: ${result.error}; trying through the proxy (${i} of ${proxyTries(site)})`);
     const exit = PROXY_URL.replace('{session}', String(randomInt(1, 1_000_000)));

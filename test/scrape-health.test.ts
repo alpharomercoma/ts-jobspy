@@ -23,14 +23,16 @@ test('every board has a job of its own and fails the run when it breaks', () => 
 test('tells a refusal from other errors, and fails a board that a proxy cannot reach either', () => {
   // ES modules again: ask a Node of its own.
   const script = `
-    import { isRefused, verdictFor } from ${JSON.stringify(path.join(ROOT, 'scripts/scrape-health-verdict.mjs'))};
+    import { isDeadAddress, isRefused, verdictFor } from ${JSON.stringify(path.join(ROOT, 'scripts/scrape-health-verdict.mjs'))};
     const error = (errorMessage, more) => ({ status: 'error', errorMessage, ...more });
     const limited = { errorName: 'RateLimitException' };
     console.log(JSON.stringify({
       refused: ['Glassdoor responded with status code 403', 'LinkedIn responded with HTTP 429 (blocked for too many requests)',
         'ZipRecruiter showed a challenge page instead of results', 'Google asked for a CAPTCHA or consent'].map((m) => isRefused(error(m))),
       other: ['Chrome did not start: ENOENT', 'indeed: scrape aborted after 60000ms timeout', 'Bayt: failed to extract any jobs',
-        'Naukri API responded with status code 500'].map((m) => isRefused(error(m))),
+        'Naukri response shape is unrecognized: jobDetails is missing (schema changed or request blocked)'].map((m) => isRefused(error(m))),
+      dead: ['the proxy refused the tunnel (HTTP 502)', 'LinkedIn responded with status code 502', 'the browser could not open the page: net::ERR_TUNNEL_CONNECTION_FAILED',
+        'Bayt: failed to extract any jobs'].map((m) => isDeadAddress(error(m))),
       direct: verdictFor(error('HTTP 429', limited), { working: true }).kind,
       proxied: verdictFor(error('HTTP 429', { ...limited, proxyTries: 10 }), { working: true }).kind,
     }));`;
@@ -40,6 +42,7 @@ test('tells a refusal from other errors, and fails a board that a proxy cannot r
   expect(JSON.parse(out)).toEqual({
     refused: [true, true, true, true],
     other: [false, false, false, false],
+    dead: [true, true, true, false],
     direct: 'rate-limited',
     proxied: 'regression',
   });
@@ -135,7 +138,7 @@ describe('proxy forwarder', () => {
   }, 5000);
 
   test('a refusal by the proxy is passed on without the credentials', async () => {
-    const reasons = ['bandwidthlimit', 'secret'];
+    const reasons = ['bandwidthlimit', 'secret', 'acct'];
     const proxy = http.createServer().listen(0, '127.0.0.1');
     proxy.on('connect', (_req, socket) =>
       socket.end(`HTTP/1.1 402 Payment Required\r\nX-Webshare-Reason: ${reasons.shift()}\r\n\r\n`)
@@ -143,12 +146,11 @@ describe('proxy forwarder', () => {
     await once(proxy, 'listening');
     try {
       const port = await forwardTo(
-        `http://user-7:secret@127.0.0.1:${(proxy.address() as AddressInfo).port}`
+        `http://acct:secret@127.0.0.1:${(proxy.address() as AddressInfo).port}`
       );
-      expect(await ask(port, 1)).toMatch(/^HTTP\/1\.1 402 /);
-      expect(await ask(port, 1)).toMatch(/^HTTP\/1\.1 402 /);
+      for (const _ of [...reasons]) expect(await ask(port, 1)).toMatch(/^HTTP\/1\.1 402 /);
       expect(output).toContain('HTTP 402 bandwidthlimit');
-      expect(output).not.toMatch(/user-7|secret/);
+      expect(output).not.toMatch(/acct|secret/);
     } finally {
       proxy.close();
     }

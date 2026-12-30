@@ -527,4 +527,6 @@ Right after the 3.1.0 release 2 of 6 searches answered HTTP 500. The body names 
 - Fixed: cancelling a scrape while Chrome was still creating the tab waited for Chrome, which could lose the jobs collected before.
 - Kept: a challenge page in the browser is waited out for 30 s. It can let a real browser through by itself, and nobody has to answer it then.
 - Kept: only HTTP 403 makes Bayt turn to the browser. Every challenge it sent so far came with that status; one with another status would still be an `error`.
+- Fixed (second round): a finding made through the proxy, such as a page that no longer parses, ends the tries, so a later refusal cannot hide it. Only a refusal or a dead proxy address leads to another try, and "schema changed or request blocked" no longer counts as a refusal.
+- Kept: when Chrome needs more than 30 s to create a tab for a scrape that was cancelled meanwhile, that tab stays open. The connection is closed by then, and a Chrome that slow has bigger problems.
 - Kept: the data limit counts per board, not over all jobs of a run. The jobs run on separate machines, and only refused boards use the proxy.

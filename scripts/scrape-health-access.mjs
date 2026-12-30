@@ -21,8 +21,7 @@ export async function startForwarder(upstream, maxBytes) {
   if (!URL.canParse(upstream)) throw new Error('the proxy address is not a valid URL');
   const { protocol, hostname, port, username, password } = new URL(upstream);
   if (protocol !== 'http:') throw new Error('the proxy must be an http:// address');
-  const secret = decodeURIComponent(password);
-  const login = Buffer.from(`${decodeURIComponent(username)}:${secret}`).toString('base64');
+  const login = [decodeURIComponent(username), decodeURIComponent(password)];
   const clients = new Set();
   let carried = 0;
   const count = (chunk) => {
@@ -52,7 +51,7 @@ export async function startForwarder(upstream, maxBytes) {
       port: port || 80,
       method: 'CONNECT',
       path: req.url,
-      headers: { host: req.url, 'proxy-authorization': `Basic ${login}` },
+      headers: { host: req.url, 'proxy-authorization': `Basic ${Buffer.from(login.join(':')).toString('base64')}` },
       timeout: 30_000,
     });
     clients.add(client);
@@ -68,10 +67,10 @@ export async function startForwarder(upstream, maxBytes) {
       if (client.destroyed) return socket.destroy();
       if (res.statusCode !== 200) {
         socket.destroy();
-        // A plain code such as bandwidthlimit, and nothing that could repeat the password.
+        // A plain code such as bandwidthlimit, and nothing that could repeat the login.
         const reason = String(res.headers['x-webshare-reason'] ?? '');
-        const safe = /^[a-z_]{1,40}$/.test(reason) && !reason.includes(secret) ? ` ${reason}` : '';
-        return refuse(res.statusCode, `HTTP ${res.statusCode}${safe}`);
+        const safe = /^[a-z_]{1,40}$/.test(reason) && !login.some((part) => reason.includes(part));
+        return refuse(res.statusCode, `HTTP ${res.statusCode}${safe ? ` ${reason}` : ''}`);
       }
       tunnel = socket;
       socket.setTimeout(0);
