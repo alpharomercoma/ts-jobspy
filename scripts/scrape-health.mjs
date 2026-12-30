@@ -53,7 +53,7 @@ const PROBE_BY_SITE = { naukri: { location: 'Bengaluru' } };
 const BROWSER_SITES = new Set(['google', 'ziprecruiter']);
 
 const PROXY_URL = process.env.SCRAPE_HEALTH_PROXY_URL;
-// Bayt lets in about one address in four, and a refusal costs 4 KB. A page in Chrome can take
+// Bayt let in 1 of the first 14 addresses, and a refusal costs about 10 KB. A page in Chrome can take
 // 5 MB of a data plan shared with another project: no further try once PROXY_MAX_BYTES are used.
 const proxyTries = (site) => (BROWSER_SITES.has(site) ? 3 : 10);
 const PROXY_MAX_BYTES = 2_000_000;
