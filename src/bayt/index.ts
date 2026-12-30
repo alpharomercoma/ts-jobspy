@@ -209,9 +209,14 @@ export class BaytScraper implements Scraper {
       throw new RateLimitException('Bayt', 'Bayt responded with HTTP 429 (rate limited)');
     }
     if (status === 403) {
-      if (browserUrl) return null;
+      // The browser has a connection of its own: never let it step in for the caller's proxies.
+      if (browserUrl && !this.proxies?.length) return null;
       throw new BaytException(
-        'Bayt responded with status code 403 (blocked). Set browserUrl to read it through your own Chrome'
+        `Bayt responded with status code 403 (blocked). ${
+          browserUrl
+            ? 'browserUrl was not used, because the browser would not go through your proxies'
+            : 'Set browserUrl to read it through your own Chrome'
+        }`
       );
     }
     if (status < 200 || status >= 400) {

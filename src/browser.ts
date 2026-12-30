@@ -1,7 +1,7 @@
 /**
  * Reads pages through a Chrome the caller started (the `browserUrl` option).
  *
- * Google and ZipRecruiter only answer a real browser. This is the few DevTools
+ * Google and ZipRecruiter only answer a real browser, and at times Bayt. This is the few DevTools
  * commands needed to open a tab, load a page and read it: no dependency, and no
  * attempt to get past a CAPTCHA or challenge. The scraper reports those as
  * errors and leaves them to the person who owns the browser.

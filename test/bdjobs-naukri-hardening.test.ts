@@ -305,6 +305,9 @@ describe('Bayt: cards as the board serves them today', () => {
 
     fakeSession(() => ({ status: 403, data: '' }));
     await expect(new BaytScraper({}).scrape(input({}))).rejects.toThrow(/403.*browserUrl/);
+    // The browser would not go through the caller's proxies, so it must not step in for them.
+    const proxied = new BaytScraper({ proxies: ['http://127.0.0.1:1'] });
+    await expect(proxied.scrape(input({ browserUrl }))).rejects.toThrow(/403.*proxies/);
     expect(open).toHaveBeenCalledTimes(1);
   });
 

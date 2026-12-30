@@ -51,7 +51,7 @@ meta.sites; // per-site status/count/duration/error - check this to know how the
 
 - `dedupe: 'url' | 'content' | boolean` - cross-site duplicate removal.
 - `browserUrl` - read Google and ZipRecruiter, which only answer a real browser,
-  through a Chrome you started.
+  through a Chrome you started. Bayt uses it when it refuses a plain request.
 - `meta.totalDurationMs`, `meta.sites[].durationMs` - built-in timing.
 - Exported constants `WORKING_SITES` / `UNDER_MAINTENANCE_SITES` and types
   `ScrapeOptions`, `ScrapeResult`, `Job`, `SiteMeta` for full type-safe usage.
