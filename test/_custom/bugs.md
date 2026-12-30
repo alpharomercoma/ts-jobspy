@@ -448,7 +448,9 @@ Live results below are from a residential IP through the built package. Entries 
 | Google | only answers a browser, and asked for a CAPTCHA | the caller's Chrome (`browserUrl`) | works once a person has answered the CAPTCHA in that Chrome: 6 of 6 searches with a kept profile in 8 minutes (10 of 10 jobs in 0.8 s, 25 of 25 in 3.4 s, all with descriptions), no second CAPTCHA |
 
 - Bugs found on the way: plain-text descriptions glued words of neighbouring blocks together (all boards); Google's "23 hours ago" was read as 23 days; statewide Glassdoor jobs were reported as remote; Naukri ignored the `remote` and `days` parameters the scraper sent.
-- Open: whether the four plain-request boards answer a CI runner's datacenter IP. `scripts/scrape-health.expected.json` keeps them `working: false` until the daily probe reports an improvement.
+- A GitHub Actions runner's datacenter IP (2026-12-30, five runs of the health check, the last three with a residential proxy as fallback): Indeed, Naukri and BDJobs 5 of 5 runs directly; LinkedIn 4 of 5 (HTTP 429 in the other); Google directly 1 of 5, through the proxy 0 of 7 tries (CAPTCHA); Glassdoor directly 0 of 5 (HTTP 403), through the proxy 3 of 3 runs within two tries; Bayt directly 0 of 5 (HTTP 403), through the proxy 1 of 14 tries; ZipRecruiter directly 0 of 5, through the proxy 0 of 5 tries (four challenges, one dead proxy address). So a red ZipRecruiter or Google job usually means blocked, not broken: read the error in the job summary.
+- Bayt, client against client on the same addresses (GitHub Actions, 2026-12-30): through 8 residential proxy addresses this client got in 0 of 8 times, impit's `firefox158` 0 of 8, `chrome151` 0 of 8, a real Chrome 4 of 4. Directly from the runner: 0 of 2, 1 of 2, 0 of 2, 1 of 2. From a home connection the same day the first three got in 3 of 3 times. So Bayt turns to `browserUrl` when it refuses, and imitating a newer browser was not worth a native dependency. In a new Chrome profile the second page or search was challenged every time (3 of 3, also after a 40 s pause).
+- ZipRecruiter: `firefox158` got a challenge too (it runs no JavaScript). A kept Chrome profile at home: challenged, then 5 of 5 jobs 40 s later. The same on the runner, three tries with one profile: 0 of 9, directly and through two proxy addresses.
 
 ### Review triage (codex, two rounds; agy, first round only: its quota ran out before the second)
 
@@ -518,3 +520,13 @@ Right after the 3.1.0 release 2 of 6 searches answered HTTP 500. The body names 
 - Fixed: a 500 is asked once more, after 1 to 2 s, for the same page. A second 500 is reported as before. Every other status is still asked once.
 - Bound: at most 4 tries for one page, not counting redirects within naukri.com. Each of the two requests can reconnect once after a lost connection; a second reconnect would not fit in the request's 10 s timeout, which axios-retry counts the waiting against. Checked in test/naukri-retry.test.ts and with a local stand-in.
 - Corrected: README said that no HTTP status is ever retried. Glassdoor already repeated a 429 that names a short wait.
+
+### Review of the health check and Bayt through `browserUrl` (codex, 2026-12-30)
+
+- Fixed: the proxy forwarder repeated a header of the proxy in the log as it came; it did not notice a client that left while the tunnel was still being opened; it had no limit during a try. A Chrome that ignored the first signal was left running. The proxy was used for errors that are no refusal (no Chrome, a timeout, a parser error). HTTP 429 stayed a warning even after other addresses got it too.
+- Fixed: cancelling a scrape while Chrome was still creating the tab waited for Chrome, which could lose the jobs collected before.
+- Kept: a challenge page in the browser is waited out for 30 s. It can let a real browser through by itself, and nobody has to answer it then.
+- Kept: only HTTP 403 makes Bayt turn to the browser. Every challenge it sent so far came with that status; one with another status would still be an `error`.
+- Fixed (second round): a finding made through the proxy, such as a page that no longer parses, ends the tries, so a later refusal cannot hide it. Only a refusal or a dead proxy address leads to another try, and "schema changed or request blocked" no longer counts as a refusal.
+- Kept: when Chrome needs more than 30 s to create a tab for a scrape that was cancelled meanwhile, that tab stays open. The connection is closed by then, and a Chrome that slow has bigger problems.
+- Kept: the data limit counts per board, not over all jobs of a run. The jobs run on separate machines, and only refused boards use the proxy.

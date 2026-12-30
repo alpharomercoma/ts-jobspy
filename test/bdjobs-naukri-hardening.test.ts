@@ -10,6 +10,7 @@
  * real production code, so the paging tests run under jest fake timers.
  */
 
+import { BrowserTab } from '../src/browser';
 import type { ScraperInput } from '../src/model';
 import { createSession } from '../src/util';
 
@@ -285,6 +286,29 @@ describe('Bayt: cards as the board serves them today', () => {
       compensation: { minAmount: 1000, maxAmount: 1500, currency: 'USD' },
     });
     expect(jobs[1]).toMatchObject({ location: null, compensation: null });
+  });
+
+  it('turns to the browser at browserUrl once Bayt refuses, and stays there', async () => {
+    const { BaytScraper } = await import('../src/bayt');
+    const pages = [baytCard(2), '<title>Just a moment...</title>'];
+    const tab = { load: jest.fn(async () => ({ url: '', html: pages.shift() })), close: jest.fn() };
+    const open = jest.spyOn(BrowserTab, 'open').mockResolvedValue(tab as unknown as BrowserTab);
+    const answers = [baytPage([baytCard(1)]), { status: 403, data: '' }];
+    const get = fakeSession(() => answers.shift());
+    const browserUrl = 'http://127.0.0.1:9222';
+    const result = await new BaytScraper({}).scrape(input({ resultsWanted: 9, browserUrl }));
+    expect(result.jobs.map((j) => j.id)).toEqual(['bayt-1', 'bayt-2']);
+    expect(result.errors).toEqual([expect.stringMatching(/^page 3: .*challenge/)]);
+    expect(get).toHaveBeenCalledTimes(2);
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(tab.close).toHaveBeenCalledTimes(1);
+
+    fakeSession(() => ({ status: 403, data: '' }));
+    await expect(new BaytScraper({}).scrape(input({}))).rejects.toThrow(/403.*browserUrl/);
+    // The browser would not go through the caller's proxies, so it must not step in for them.
+    const proxied = new BaytScraper({ proxies: ['http://127.0.0.1:1'] });
+    await expect(proxied.scrape(input({ browserUrl }))).rejects.toThrow(/403.*proxies/);
+    expect(open).toHaveBeenCalledTimes(1);
   });
 
   it('reports cards it cannot read, as an error when that is all of them', async () => {

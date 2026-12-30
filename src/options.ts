@@ -48,8 +48,8 @@ const DEFAULT_SITES: readonly SiteName[] = ['indeed', 'linkedin'];
 
 /**
  * Sites that may refuse a request. ZipRecruiter and Google only answer a real
- * browser: set `browserUrl` to use them. Bayt answers some of the time and has
- * no such option. All are allowed, and the per-site result meta reports a block.
+ * browser: set `browserUrl` to use them. Bayt answers plain requests some of the
+ * time, and turns to that browser when it refuses one. All are allowed, and the per-site result meta reports a block.
  */
 export const UNDER_MAINTENANCE_SITES: readonly SiteName[] = [
   'ziprecruiter',
@@ -220,7 +220,8 @@ export interface ScrapeOptions {
   userAgent?: string;
   /**
    * DevTools address (http, https, ws or wss) of a Chrome you started, for the
-   * boards that only answer a real browser: Google and ZipRecruiter. The other
+   * boards that only answer a real browser: Google and ZipRecruiter, and Bayt
+   * when it refuses a plain request (not with `proxies` set). The other
    * boards ignore it. The scrape opens its own tab there and closes it again;
    * `proxies`, `caCert` and `userAgent` do not apply to it. Whoever can reach
    * this address controls that browser, so start it with a profile of its own.

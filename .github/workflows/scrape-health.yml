@@ -8,9 +8,13 @@ on:
 
 jobs:
   probe:
-    name: Probe job boards for drift
+    name: ${{ matrix.site }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false # one board failing must not stop the check of the others
+      matrix:
+        site: [indeed, linkedin, glassdoor, naukri, bdjobs, bayt, ziprecruiter, google]
 
     steps:
       - name: Checkout code
@@ -27,13 +31,17 @@ jobs:
       - name: Build
         run: npm run build
 
+      # xvfb: Google and ZipRecruiter are read through a real Chrome window.
       - name: Run scrape-health probe
-        run: node scripts/scrape-health.mjs --json scrape-health-report.json
+        env:
+          # Residential proxy, only used when a board refuses the runner. Unset: direct only.
+          SCRAPE_HEALTH_PROXY_URL: ${{ secrets.SCRAPE_HEALTH_PROXY_URL }}
+        run: xvfb-run -a node scripts/scrape-health.mjs --site ${{ matrix.site }} --json scrape-health-report.json
 
       - name: Upload report
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: scrape-health-${{ github.run_id }}
+          name: scrape-health-${{ matrix.site }}-${{ github.run_id }}
           path: scrape-health-report.json
           retention-days: 90

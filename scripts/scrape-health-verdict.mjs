@@ -17,6 +17,25 @@ export function isRateLimited(result) {
 }
 
 /**
+ * True when the board turned this client away. Anything else (no Chrome, a timeout, a page whose
+ * shape changed) is not about the address, so asking from another one would not help.
+ */
+export function isRefused(result) {
+  return (
+    result.status === 'error' &&
+    /HTTP 429|status code 40[136]\b|challenge|CAPTCHA|auth wall|interstitial/i.test(result.errorMessage ?? '')
+  );
+}
+
+/** True when a try through the proxy failed on the way, so it says nothing about the board. */
+export function isDeadAddress(result) {
+  return (
+    result.status === 'error' &&
+    /tunnel|status code 502\b|scrape aborted after|net::ERR_|ECONNRESET|hang up/i.test(result.errorMessage ?? '')
+  );
+}
+
+/**
  * A page-level 429 as the scrapers record it: `page <n>: <Site> responded
  * with HTTP 429 ...`. Anchored so a per-card error that merely mentions
  * "HTTP 429" cannot pass as rate limiting.
@@ -54,7 +73,8 @@ export function verdictFor(result, exp) {
   }
   const working = result.status === 'ok' || result.status === 'partial';
   if (exp.working && !working) {
-    if (isRateLimited(result)) {
+    // Once other addresses were tried too, "this runner is throttled" is no longer the reason.
+    if (isRateLimited(result) && !result.proxyTries) {
       return {
         kind: 'rate-limited',
         label: '🟡 RATE LIMITED (inconclusive: board answered 429, scraper not exercised)',

@@ -8,6 +8,7 @@
 import type { AxiosInstance } from 'axios';
 import * as cheerio from 'cheerio';
 import type { AnyNode } from 'domhandler';
+import { BrowserTab } from '../browser';
 import { type JobPost, type JobResponse, type ScraperInput, Site, type Scraper } from '../model';
 import { boardUrl, createSession, createLogger, randomDelay, loadHtml } from '../util';
 import { BaytException, JobSpyException, RateLimitException } from '../exception';
@@ -21,6 +22,8 @@ const log = createLogger('Bayt');
  */
 type BaytJobElement = AnyNode;
 
+const NO_MATCHES = /no jobs matching/i;
+
 export class BaytScraper implements Scraper {
   site = Site.BAYT;
   proxies?: string[];
@@ -31,8 +34,6 @@ export class BaytScraper implements Scraper {
   private readonly delay = 2;
   private readonly bandDelay = 3;
 
-  private session: AxiosInstance | null = null;
-
   constructor(options: { proxies?: string[]; caCert?: string; userAgent?: string } = {}) {
     this.proxies = options.proxies;
     this.caCert = options.caCert;
@@ -40,7 +41,7 @@ export class BaytScraper implements Scraper {
   }
 
   async scrape(input: ScraperInput): Promise<JobResponse> {
-    this.session = createSession({
+    const session = createSession({
       siteDomain: 'bayt.com',
       proxies: this.proxies,
       caCert: this.caCert,
@@ -49,7 +50,31 @@ export class BaytScraper implements Scraper {
       // Cloudflare answers Node's default handshake with 403 whatever we send.
       browserTls: true,
     });
+    let tab: BrowserTab | undefined;
+    const getHtml = async (url: string): Promise<string> => {
+      if (!tab) {
+        const html = await this.requestPage(session, url, input);
+        if (html !== null) return html;
+        // Refused: read this page and the ones after it in the caller's Chrome.
+        tab = await BrowserTab.open(input.browserUrl as string, {
+          siteDomain: /(^|\.)bayt\.com$/,
+          timeoutMs: 30_000,
+          signal: input.signal,
+        });
+      }
+      return this.readPage(tab, url);
+    };
+    try {
+      return await this.collect(input, getHtml);
+    } finally {
+      tab?.close();
+    }
+  }
 
+  private async collect(
+    input: ScraperInput,
+    getHtml: (url: string) => Promise<string>
+  ): Promise<JobResponse> {
     // Bayt's search only accepts a keyword query and page number, so these
     // filters are structurally unsupported. Declare them unconditionally; the
     // orchestrator intersects this list with the options the caller actually
@@ -94,7 +119,7 @@ export class BaytScraper implements Scraper {
         if (page > 1) {
           await randomDelay(this.delay, this.delay + this.bandDelay, input.signal);
         }
-        jobElements = await this.fetchJobs(input.searchTerm ?? '', page, input.signal);
+        jobElements = await this.fetchJobs(input.searchTerm ?? '', page, getHtml);
       } catch (e) {
         const message = e instanceof Error ? e.message : String(e);
         log.error(`Bayt: Error fetching jobs - ${message}`);
@@ -155,28 +180,15 @@ export class BaytScraper implements Scraper {
   private async fetchJobs(
     query: string,
     page: number,
-    signal?: AbortSignal
+    getHtml: (url: string) => Promise<string>
   ): Promise<BaytJobElement[]> {
-    if (!this.session) {
-      throw new BaytException('Bayt session was not initialized');
-    }
-
     // Slug the search term into Bayt's hyphenated path segment and encode it so
     // slashes, '?', '#', '%', or Unicode can't corrupt the URL structure.
     const slug = encodeURIComponent(query.trim().replace(/\s+/g, '-'));
     const url = `${this.baseUrl}/en/international/jobs/${slug}-jobs/?page=${page}`;
-    const response = await this.session.get(url, { signal });
-
-    if (response.status === 429) {
-      throw new RateLimitException('Bayt', 'Bayt responded with HTTP 429 (rate limited)');
-    }
-    if (response.status < 200 || response.status >= 400) {
-      throw new BaytException(`Bayt responded with status code ${response.status}`);
-    }
-
-    const $ = loadHtml(response.data as string);
+    const $ = loadHtml(await getHtml(url));
     const jobListings = $('li[data-js-job]').toArray();
-    if (jobListings.length === 0 && !/no jobs matching/i.test($.text())) {
+    if (jobListings.length === 0 && !NO_MATCHES.test($.text())) {
       throw new BaytException(
         "Bayt returned a page with no job cards and no 'no jobs matching' notice (layout changed or request blocked)"
       );
@@ -184,6 +196,47 @@ export class BaytScraper implements Scraper {
 
     log.debug(`Found ${jobListings.length} job listing elements`);
     return jobListings;
+  }
+
+  /** The page, or null when Bayt refuses this client and there is a browser to turn to. */
+  private async requestPage(
+    session: AxiosInstance,
+    url: string,
+    { signal, browserUrl }: ScraperInput
+  ): Promise<string | null> {
+    const { status, data } = await session.get(url, { signal });
+    if (status === 429) {
+      throw new RateLimitException('Bayt', 'Bayt responded with HTTP 429 (rate limited)');
+    }
+    if (status === 403) {
+      // The browser has a connection of its own: never let it step in for the caller's proxies.
+      if (browserUrl && !this.proxies?.length) return null;
+      throw new BaytException(
+        `Bayt responded with status code 403 (blocked). ${
+          browserUrl
+            ? 'browserUrl was not used, because the browser would not go through your proxies'
+            : 'Set browserUrl to read it through your own Chrome'
+        }`
+      );
+    }
+    if (status < 200 || status >= 400) {
+      throw new BaytException(`Bayt responded with status code ${status}`);
+    }
+    return data as string;
+  }
+
+  /** A challenge may let a real browser through by itself, so `load` gets its full time to wait. */
+  private async readPage(tab: BrowserTab, url: string): Promise<string> {
+    const { html } = await tab.load(
+      url,
+      (p) => p.html.includes('data-js-job') || NO_MATCHES.test(p.html)
+    );
+    if (/<title>Just a moment/i.test(html)) {
+      throw new BaytException(
+        'Bayt showed a challenge page instead of results: open bayt.com in the browser at browserUrl, answer it yourself, then run the search again'
+      );
+    }
+    return html;
   }
 
   /** Throws on a card without its title link or id: that is a layout change, not a skip. */
