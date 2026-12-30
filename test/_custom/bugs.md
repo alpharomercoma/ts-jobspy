@@ -448,7 +448,7 @@ Live results below are from a residential IP through the built package. Entries 
 | Google | only answers a browser, and asked for a CAPTCHA | the caller's Chrome (`browserUrl`) | works once a person has answered the CAPTCHA in that Chrome: 6 of 6 searches with a kept profile in 8 minutes (10 of 10 jobs in 0.8 s, 25 of 25 in 3.4 s, all with descriptions), no second CAPTCHA |
 
 - Bugs found on the way: plain-text descriptions glued words of neighbouring blocks together (all boards); Google's "23 hours ago" was read as 23 days; statewide Glassdoor jobs were reported as remote; Naukri ignored the `remote` and `days` parameters the scraper sent.
-- Open: whether the four plain-request boards answer a CI runner's datacenter IP. `scripts/scrape-health.expected.json` keeps them `working: false` until the daily probe reports an improvement.
+- A GitHub Actions runner's datacenter IP (2026-12-30): Indeed, Naukri, BDJobs and Google (through the runner's Chrome, no CAPTCHA) gave 5 of 5 jobs; Glassdoor and Bayt answered HTTP 403, ZipRecruiter showed a challenge, LinkedIn answered HTTP 429. The daily health check now fails on every board and asks again through a residential proxy when a board refuses the runner.
 
 ### Review triage (codex, two rounds; agy, first round only: its quota ran out before the second)
 

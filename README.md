@@ -183,7 +183,7 @@ GraphQL API returns 100 jobs per request and dominates throughput.
 
 ## Site status
 
-Live status is verified daily by a [scheduled scrape-health workflow](.github/workflows/scrape-health.yml) that alerts when a board changes behavior.
+Live status is verified daily by a [scheduled scrape-health workflow](.github/workflows/scrape-health.yml) that checks every board in a job of its own and fails when any of them stops answering.
 
 | Site | Status | Notes |
 |------|--------|-------|
@@ -196,7 +196,7 @@ Live status is verified daily by a [scheduled scrape-health workflow](.github/wo
 | ZipRecruiter | 🌐 Needs `browserUrl` | US/CA only; descriptions are the board's short search summary; 6 of 6 test searches worked with a kept Chrome profile, only 3 of 6 with a new one each time (a challenge page is reported as `error`) |
 | Google | 🌐 Needs `browserUrl` | Full descriptions; Google often asks for a CAPTCHA first, which only you can answer (until then the result is an `error`). After one answer, 6 of 6 test searches worked with a kept Chrome profile over 8 minutes; how long that lasts is up to Google |
 
-Glassdoor, Naukri, BDJobs and ZipRecruiter were last verified on 2026-12-29 from a residential IP; a datacenter IP may be treated differently. Any site can be requested at any time - the per-site `meta` entry will tell you exactly what happened (`error` with the reason, or `empty` only when the board genuinely answered with no matches).
+Glassdoor, Naukri, BDJobs and ZipRecruiter were last verified on 2026-12-29 from a residential IP. A datacenter IP is treated differently: on 2026-12-30 a GitHub Actions runner got results from Indeed, Naukri, BDJobs and Google (through Chrome), and was refused by Glassdoor, Bayt and ZipRecruiter. Any site can be requested at any time - the per-site `meta` entry will tell you exactly what happened (`error` with the reason, or `empty` only when the board genuinely answered with no matches).
 
 ### Boards that need a browser
 

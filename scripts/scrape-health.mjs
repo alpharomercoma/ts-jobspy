@@ -8,21 +8,26 @@
  *
  * Exit code is non-zero only when a site we expect to work regresses.
  * Improvements (a blocked site coming back) are reported but do not fail.
- * A site we expect to work that answers HTTP 429 (RateLimitException) is
- * retried once after a delay; if it is still rate limited the verdict is
+ * A site that answers with an error is tried again through a residential proxy
+ * when SCRAPE_HEALTH_PROXY_URL is set, up to PROXY_TRIES times, each from another
+ * address: several boards refuse CI runners. Without a proxy, HTTP 429
+ * (RateLimitException) is retried once after a delay. If it is still rate limited the verdict is
  * "rate limited (inconclusive)": a warning, not a regression, because shared
  * CI runner IPs get throttled regardless of scraper health. Any other error
  * (wall, parser drift, unexpected status) still fails the run, and so does a
  * 'partial' result unless its only interruptions were 429s on later pages.
  *
  * Usage: node scripts/scrape-health.mjs [--site name] [--json out.json]
- * SCRAPE_HEALTH_BROWSER_URL is the Chrome that Google and ZipRecruiter need.
+ * SCRAPE_HEALTH_PROXY_URL: http://user:pass@host:port; `{session}` in it becomes a random number.
+ * CHROME_PATH: the Chrome that Google and ZipRecruiter are read through (default google-chrome).
  * Requires a prior `npm run build` (imports from dist/).
  */
+import { randomInt } from 'node:crypto';
 import { readFileSync, writeFileSync, appendFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { startForwarder, withChrome } from './scrape-health-access.mjs';
 import { isRateLimited, verdictFor } from './scrape-health-verdict.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -38,17 +43,25 @@ const PROBE = {
   location: 'San Francisco, CA',
   resultsWanted: 5,
   country: 'usa',
-  timeoutMs: 180_000,
-  ...(process.env.SCRAPE_HEALTH_BROWSER_URL && { browserUrl: process.env.SCRAPE_HEALTH_BROWSER_URL }),
+  timeoutMs: 120_000,
 };
 
 // Naukri covers India: a US location could rightly find nothing.
 const PROBE_BY_SITE = { naukri: { location: 'Bengaluru' } };
 
-async function probe(site) {
+// These only answer a real browser. A CAPTCHA or challenge is never answered, only reported.
+const BROWSER_SITES = new Set(['google', 'ziprecruiter']);
+
+const PROXY_URL = process.env.SCRAPE_HEALTH_PROXY_URL;
+const PROXY_TRIES = 3;
+
+async function probe(site, proxyUrl) {
   const t0 = Date.now();
+  const options = { ...PROBE, ...PROBE_BY_SITE[site], sites: site };
   try {
-    const { jobs, meta } = await scrapeJobs({ ...PROBE, ...PROBE_BY_SITE[site], sites: site });
+    const { jobs, meta } = BROWSER_SITES.has(site)
+      ? await withChrome(proxyUrl, (browserUrl) => scrapeJobs({ ...options, browserUrl }))
+      : await scrapeJobs({ ...options, ...(proxyUrl && { proxies: proxyUrl }) });
     const siteMeta = meta.sites[0];
     const fieldCoverage = {
       title: jobs.filter((j) => j.title).length,
@@ -88,7 +101,14 @@ if (!sites.every((site) => site in expected.sites)) {
 const results = [];
 for (const site of sites) {
   let result = await probe(site);
-  if (expected.sites[site].working && isRateLimited(result)) {
+  const direct = { status: result.status, error: result.error };
+  for (let i = 1; PROXY_URL && result.status === 'error' && i <= PROXY_TRIES; i += 1) {
+    console.error(`${site}: ${result.error}; trying through the proxy (${i} of ${PROXY_TRIES})`);
+    const proxy = await startForwarder(PROXY_URL.replace('{session}', String(randomInt(1, 1_000_000))));
+    result = { ...(await probe(site, proxy.url)), proxyTries: i, proxyBytes: proxy.bytes(), direct };
+    proxy.close();
+  }
+  if (!PROXY_URL && expected.sites[site].working && isRateLimited(result)) {
     console.error(
       `${site}: rate limited (${result.error}); retrying once in ${RATE_LIMIT_RETRY_DELAY_MS / 1000}s`
     );
@@ -123,7 +143,8 @@ for (const r of results) {
   if (kind === 'regression') regressions += 1;
   else if (kind === 'improvement') improvements += 1;
   else if (kind === 'rate-limited') rateLimited.push(r.site);
-  const verdict = r.retried ? `${label} (after 1 retry)` : label;
+  const how = r.retried ? ' (after 1 retry)' : r.proxyTries ? ` (proxy, try ${r.proxyTries})` : '';
+  const verdict = `${label}${how}`;
   lines.push(
     `| ${r.site} | ${exp.working ? 'working' : 'not working'} | ${r.status}${r.error ? ` (${r.error.slice(0, 80)})` : ''} | ${r.received} | ${r.seconds.toFixed(1)} | ${verdict} |`
   );
@@ -152,7 +173,7 @@ if (process.env.GITHUB_STEP_SUMMARY) {
 for (const site of rateLimited) {
   // GitHub Actions annotation: visible on the run page without failing it.
   console.log(
-    `::warning title=Scrape health: ${site} rate limited::${site} answered HTTP 429 twice; scraper health could not be verified from this runner.`
+    `::warning title=Scrape health: ${site} rate limited::${site} kept answering HTTP 429; scraper health could not be verified from this runner.`
   );
 }
 
